@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import re
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
@@ -489,44 +490,51 @@ def _scan_backpack_full(backpack_root: Path) -> tuple[list[ScannedMaterial], lis
     if not backpack_root.exists():
         return materials, loose_assets
 
-    # Scan Materials folder — recurse to any depth
+    # Parallel scan: one worker task per Materials/<source> subtree and per
+    # loose section (Textures/Gobo/Other). The walk is I/O bound (directory
+    # stat calls), so threads help despite the GIL. Futures are consumed in
+    # submission order, so results are byte-identical to the sequential scan.
     mat_root = backpack_root / "Materials"
+    source_dirs: list[Path] = []
     if mat_root.exists():
-        for source_dir in sorted(_scandir_entries(mat_root), key=_by_normcase):
-            if not _entry_is_dir(source_dir) or source_dir.name.startswith("."):
-                continue
-            source_name = source_dir.name.lower()
-            for mat_dir in _collect_material_dirs(Path(source_dir.path)):
-                mat = _scan_material_folder(mat_dir, source_name, backpack_root)
-                if mat and mat.maps:
-                    materials.append(mat)
+        source_dirs = [
+            Path(e.path)
+            for e in sorted(_scandir_entries(mat_root), key=_by_normcase)
+            if _entry_is_dir(e) and not e.name.startswith(".")
+        ]
 
-    # Scan Textures folder
-    tex_root = backpack_root / "Textures"
-    if tex_root.exists():
-        for f in sorted(tex_root.rglob("*")):
-            if f.is_file() and f.suffix.lower() not in _SKIP_EXTS and ".preview" not in f.parts:
-                asset = _scan_single_file(f, "texture", backpack_root)
-                if asset:
-                    loose_assets.append(asset)
+    def _scan_source(source_dir: Path) -> list[ScannedMaterial]:
+        out: list[ScannedMaterial] = []
+        source_name = source_dir.name.lower()
+        for mat_dir in _collect_material_dirs(source_dir):
+            mat = _scan_material_folder(mat_dir, source_name, backpack_root)
+            if mat and mat.maps:
+                out.append(mat)
+        return out
 
-    # Scan Gobo folder
-    gobo_root = backpack_root / "Gobo"
-    if gobo_root.exists():
-        for f in sorted(gobo_root.rglob("*")):
-            if f.is_file() and f.suffix.lower() not in _SKIP_EXTS and ".preview" not in f.parts:
-                asset = _scan_single_file(f, "gobo", backpack_root)
-                if asset:
-                    loose_assets.append(asset)
+    def _scan_loose_section(section: str, kind: str) -> list[ScannedAsset]:
+        root = backpack_root / section
+        out: list[ScannedAsset] = []
+        if root.exists():
+            for f in sorted(root.rglob("*")):
+                if f.is_file() and f.suffix.lower() not in _SKIP_EXTS \
+                        and ".preview" not in f.parts:
+                    asset = _scan_single_file(f, kind, backpack_root)
+                    if asset:
+                        out.append(asset)
+        return out
 
-    # Scan Other folder
-    other_root = backpack_root / "Other"
-    if other_root.exists():
-        for f in sorted(other_root.rglob("*")):
-            if f.is_file() and f.suffix.lower() not in _SKIP_EXTS and ".preview" not in f.parts:
-                asset = _scan_single_file(f, "other", backpack_root)
-                if asset:
-                    loose_assets.append(asset)
+    loose_sections = [("Textures", "texture"), ("Gobo", "gobo"), ("Other", "other")]
+    max_workers = min(8, os.cpu_count() or 1)
+
+    with ThreadPoolExecutor(max_workers=max_workers) as pool:
+        mat_futures = [pool.submit(_scan_source, s) for s in source_dirs]
+        loose_futures = [pool.submit(_scan_loose_section, sec, kind)
+                         for sec, kind in loose_sections]
+        for fut in mat_futures:
+            materials.extend(fut.result())
+        for fut in loose_futures:
+            loose_assets.extend(fut.result())
 
     return materials, loose_assets
 
