@@ -23,6 +23,7 @@ from backpack.core.downscale import detect_resolution_tag
 from backpack.core.geo_probe import is_geo_cache as _is_geo_cache
 from backpack.ui.delegates.thumbnail_delegate import (
     ThumbnailDelegate, SPACER_ROLE, SIZE_ROLE, DATE_ROLE, DEPTH_ROLE,
+    INCOMPLETE_ROLE,
 )
 from backpack.ui._smooth_scroll import install_smooth_scroll
 
@@ -719,6 +720,9 @@ class AssetBrowser(QListView):
             item.setData(True, Qt.UserRole + 6)
             item.setData(is_expanded, Qt.UserRole + 7)
             item.setData(self._mat_res(mat), Qt.UserRole + 9)
+            if not getattr(mat, "is_complete", True):
+                item.setData(", ".join(mat.missing_maps), INCOMPLETE_ROLE)
+                item.setToolTip(f"{mat.name} — missing: {', '.join(mat.missing_maps)}")
             _set_mat_meta(item, mat)
             item.setEditable(False)
             all_rows.append(item)

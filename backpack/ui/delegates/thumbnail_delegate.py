@@ -41,6 +41,7 @@ SPACER_ROLE = Qt.UserRole + 10   # bool -- item is an invisible spacer
 SIZE_ROLE   = Qt.UserRole + 11   # int  -- file size in bytes (list view only)
 DATE_ROLE   = Qt.UserRole + 12   # float -- modified time (unix ts, list view only)
 DEPTH_ROLE  = Qt.UserRole + 13   # int  -- subfolder depth below selected folder
+INCOMPLETE_ROLE = Qt.UserRole + 14   # str -- missing PBR maps ("" = complete)
 
 # Palette tokens — forest green theme (mirrored from theme.py to avoid import cost in paint)
 _C_ACCENT        = QColor("#C4A84A")   # amber
@@ -528,6 +529,23 @@ class ThumbnailDelegate(QStyledItemDelegate):
             painter.drawRoundedRect(rx, ry, rw, rh, 3, 3)
             painter.setPen(self._c_accent_hi)
             painter.drawText(rx, ry, rw, rh, Qt.AlignCenter, res)
+            painter.restore()
+
+        # Incomplete-PBR-set warning badge (top-left of thumb): yellow "!"
+        missing = index.data(INCOMPLETE_ROLE)
+        if missing:
+            bsz = 16
+            bx = rect.x() + 5
+            by = rect.y() + 6
+            painter.save()
+            painter.setClipPath(card)
+            painter.setPen(QPen(QColor(120, 90, 10), 0.8))
+            painter.setBrush(QColor(230, 178, 50, 235))
+            painter.drawEllipse(bx, by, bsz, bsz)
+            bf = QFont("Segoe UI", 9, QFont.Bold)
+            painter.setFont(bf)
+            painter.setPen(QColor(30, 24, 6))
+            painter.drawText(QRect(bx, by - 1, bsz, bsz), Qt.AlignCenter, "!")
             painter.restore()
 
         # Expand/collapse icon (materials)

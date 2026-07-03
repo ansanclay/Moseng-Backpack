@@ -140,6 +140,29 @@ class ScannedMaterial:
     meta: MaterialMeta = field(default_factory=MaterialMeta)
     has_json: bool = False
     preview_cache: Optional[Path] = None   # cached thumbnail for the material preview
+    # PBR set completeness (2-2). Computed only for texture materials that
+    # carry at least one recognised PBR map; model folders stay complete.
+    is_complete: bool = True
+    missing_maps: list[str] = field(default_factory=list)
+
+
+# Maps a PBR texture set must carry to count as "complete" (2-2 check).
+_REQUIRED_PBR_SUBTYPES = ("albedo", "normal", "roughness")
+
+
+def _apply_completeness(mat: "ScannedMaterial") -> None:
+    """Fill is_complete/missing_maps from the maps' detected sub-types.
+
+    Folders with no recognised PBR sub-type at all (photo packs, sprite
+    sheets…) are not PBR sets — they are never flagged incomplete.
+    """
+    present = {a.sub_type for a in mat.maps if a.sub_type}
+    if not present:
+        mat.is_complete = True
+        mat.missing_maps = []
+        return
+    mat.missing_maps = [s for s in _REQUIRED_PBR_SUBTYPES if s not in present]
+    mat.is_complete = not mat.missing_maps
 
 
 # File extensions by category
@@ -657,6 +680,7 @@ def _scan_material_folder(
                 _prev_dir / mat.preview_path.parent.name / prev_name
             ) if prev_name in sp else None
 
+    _apply_completeness(mat)
     return mat
 
 

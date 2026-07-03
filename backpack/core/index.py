@@ -142,6 +142,8 @@ def _mat_payload(m: ScannedMaterial) -> str:
         "meta": asdict(m.meta),
         "has_json": m.has_json,
         "preview_cache": _norm(m.preview_cache) if m.preview_cache else None,
+        "is_complete": m.is_complete,
+        "missing_maps": list(m.missing_maps),
     }, ensure_ascii=False)
 
 
@@ -173,6 +175,8 @@ def _mat_from_payload(payload: str) -> ScannedMaterial:
                              if k in MaterialMeta.__dataclass_fields__}),
         has_json=d.get("has_json", False),
         preview_cache=Path(d["preview_cache"]) if d.get("preview_cache") else None,
+        is_complete=d.get("is_complete", True),
+        missing_maps=list(d.get("missing_maps", [])),
     )
 
 

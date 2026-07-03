@@ -165,7 +165,7 @@ class LibrarySession(QObject):
         self._toolbar_by_key: dict = {}  # key -> AssetSubToolbar
         self._detail_by_key: dict = {}   # key -> AssetDetailPanel
         self._source_sel: dict = {}      # source_key -> (FolderNode, scan_root)
-        self._filter_state: dict = {}    # filter_key -> (tags, resolutions)
+        self._filter_state: dict = {}    # filter_key -> (tags, resolutions, complete_only)
         self._explorers: dict = {}       # exp_key -> per-Explorer state dict
 
         # Collection (tray) panels — a session-scoped set of gathered items.
@@ -280,9 +280,11 @@ class LibrarySession(QObject):
         self._sidebars.append(sidebar)
         self._key_role[key] = "filters"
         self._sidebar_by_key[key] = sidebar
-        self._filter_state[key] = ([], [])
+        self._filter_state[key] = ([], [], False)
         sidebar.tags_changed.connect(lambda tags, k=key: self._on_tags_changed(tags, k))
         sidebar.resolutions_changed.connect(lambda res, k=key: self._on_resolutions_changed(res, k))
+        sidebar.complete_only_changed.connect(
+            lambda on, k=key: self._on_complete_only_changed(on, k))
         sidebar.add_tag_requested.connect(self._add_global_tag)
         sidebar.tag_delete_requested.connect(self._delete_tag)
         self._add_default_edges_for(key, "filters")
@@ -862,14 +864,20 @@ class LibrarySession(QObject):
     # ── Filtering ───────────────────────────────────────────────────────────
 
     def _on_tags_changed(self, tags, filter_key: str):
-        _, res = self._filter_state.get(filter_key, ([], []))
-        self._filter_state[filter_key] = (tags, res)
+        _, res, comp = self._filter_state.get(filter_key, ([], [], False))
+        self._filter_state[filter_key] = (tags, res, comp)
         for exp_key in self._explorers_wired_from(filter_key, "filter"):
             self._apply_explorer(exp_key)
 
     def _on_resolutions_changed(self, resolutions, filter_key: str):
-        tags, _ = self._filter_state.get(filter_key, ([], []))
-        self._filter_state[filter_key] = (tags, resolutions)
+        tags, _, comp = self._filter_state.get(filter_key, ([], [], False))
+        self._filter_state[filter_key] = (tags, resolutions, comp)
+        for exp_key in self._explorers_wired_from(filter_key, "filter"):
+            self._apply_explorer(exp_key)
+
+    def _on_complete_only_changed(self, on: bool, filter_key: str):
+        tags, res, _ = self._filter_state.get(filter_key, ([], [], False))
+        self._filter_state[filter_key] = (tags, res, bool(on))
         for exp_key in self._explorers_wired_from(filter_key, "filter"):
             self._apply_explorer(exp_key)
 
@@ -936,12 +944,14 @@ class LibrarySession(QObject):
         q = st["search"]
         sort = st["sort"]
         fkey = self._filter_source_for(exp_key)
-        tags, res = self._filter_state.get(fkey, ([], [])) if fkey else ([], [])
+        tags, res, complete_only = (self._filter_state.get(fkey, ([], [], False))
+                                    if fkey else ([], [], False))
 
         filtered_mats = [
             m for m in st["mats"]
             if self._match_tags(m.meta.tags, m.meta.favorite, tags)
             and self._match_resolution_mat(m, res)
+            and (not complete_only or getattr(m, "is_complete", True))
             and self._match_search(q, m.name, m.meta.tags, m.meta.notes, m.meta.surface_type)
         ]
         filtered_assets = [

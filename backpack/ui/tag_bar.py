@@ -8,7 +8,7 @@ from pathlib import Path
 
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QLabel, QPushButton,
-    QScrollArea, QFrame, QHBoxLayout, QMenu, QLineEdit,
+    QScrollArea, QFrame, QHBoxLayout, QMenu, QLineEdit, QCheckBox,
 )
 from PySide6.QtCore import Qt, Signal, QSize
 from PySide6.QtGui import QAction, QColor, QIcon, QPainter, QPixmap
@@ -100,6 +100,7 @@ class ResolutionChip(QPushButton):
 class SidebarPanel(QWidget):
     tags_changed = Signal(list)         # selected tag names
     resolutions_changed = Signal(list)  # selected resolution strings e.g. ["4K"]
+    complete_only_changed = Signal(bool)  # "complete PBR sets only" toggle
     add_tag_requested = Signal()
     refresh_requested = Signal()
     tag_delete_requested = Signal(str)
@@ -138,6 +139,18 @@ class SidebarPanel(QWidget):
         self._res_layout.setContentsMargins(8, 0, 8, 4)
         self._res_layout.setSpacing(3)
         layout.addWidget(self._res_container)
+
+        # "Complete PBR sets only" (2-2) — hides materials missing
+        # albedo/normal/roughness from the wired Explorer(s).
+        cb_wrap = QHBoxLayout()
+        cb_wrap.setContentsMargins(14, 2, 8, 4)
+        self._complete_cb = QCheckBox("Complete sets only")
+        self._complete_cb.setObjectName("completeOnly")
+        self._complete_cb.setToolTip(
+            "Show only materials with albedo + normal + roughness")
+        self._complete_cb.toggled.connect(self._on_complete_toggled)
+        cb_wrap.addWidget(self._complete_cb)
+        layout.addLayout(cb_wrap)
 
         # ── Tags section ──
         tag_header = QHBoxLayout()
@@ -358,7 +371,8 @@ class SidebarPanel(QWidget):
 
     def _update_meta(self):
         n = (sum(1 for c in self._chips if c.isChecked())
-             + sum(1 for c in self._res_chips if c.isChecked()))
+             + sum(1 for c in self._res_chips if c.isChecked())
+             + (1 if self._complete_cb.isChecked() else 0))
         if n:
             self._meta_label.setText(f"{n} filter{'s' if n > 1 else ''} active")
         self._meta_bar.setVisible(bool(n))
@@ -367,14 +381,24 @@ class SidebarPanel(QWidget):
         """Reset all tag + resolution selections in one click."""
         had_tags = any(c.isChecked() for c in self._chips)
         had_res = any(c.isChecked() for c in self._res_chips)
+        had_complete = self._complete_cb.isChecked()
         for c in (*self._chips, *self._res_chips):
             c.blockSignals(True)
             c.setChecked(False)
             c.blockSignals(False)
+        self._complete_cb.blockSignals(True)
+        self._complete_cb.setChecked(False)
+        self._complete_cb.blockSignals(False)
         if had_tags:
             self.tags_changed.emit([])
         if had_res:
             self.resolutions_changed.emit([])
+        if had_complete:
+            self.complete_only_changed.emit(False)
+        self._update_meta()
+
+    def _on_complete_toggled(self, on: bool):
+        self.complete_only_changed.emit(bool(on))
         self._update_meta()
 
     def _on_toggled(self, checked):

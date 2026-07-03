@@ -325,7 +325,6 @@ def test_benchmark_second_scan_is_faster(big_library, capsys):
 # 6. (2-2) PBR 완전성 체크 — 기능 구현 후 skip 해제
 # ---------------------------------------------------------------------------
 
-@pytest.mark.skip(reason="2-2 완전성 체크 함수 구현 후 활성화")
 def test_material_completeness_flag(small_library):
     from backpack.core import scanner as sc  # noqa: E402
 
@@ -334,6 +333,36 @@ def test_material_completeness_flag(small_library):
     assert by_name["Rock_Mossy"].is_complete is True
     assert by_name["Rock_Cracked"].is_complete is False
     assert "roughness" in by_name["Rock_Cracked"].missing_maps
+
+    # 인덱스에서 다시 읽어도 완전성 플래그가 보존되어야 한다 (payload 왕복)
+    from backpack.core import index as index_mod
+    indexed, _ = index_mod.load_from_index(small_library)
+    by_name2 = {m.name: m for m in indexed}
+    assert by_name2["Rock_Cracked"].is_complete is False
+    assert "roughness" in by_name2["Rock_Cracked"].missing_maps
+
+
+def test_model_folders_never_flagged_incomplete(small_library):
+    """모델 폴더(ScannedMaterial 재사용)는 PBR 세트가 아니므로 절대
+    incomplete로 표시되면 안 된다."""
+    from backpack.core.folder_model import build_folder_tree as _bft
+
+    tree = _bft(small_library, quixel_enabled=False)
+
+    def _find(node, disk_name):
+        if node.disk_name == disk_name:
+            return node
+        for c in node.children:
+            r = _find(c, disk_name)
+            if r is not None:
+                return r
+        return None
+
+    node = _find(tree, "3D_Assets")
+    materials, _ = scanner.scan_folder_recursive(node, small_library)
+    barrel = next(m for m in materials if m.name == "Barrel_01")
+    assert barrel.is_complete is True
+    assert barrel.missing_maps == []
 
 
 # ---------------------------------------------------------------------------

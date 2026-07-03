@@ -552,6 +552,25 @@ QPushButton#resChip:checked {
     border: 1px solid $primary;
 }
 
+/* "Complete sets only" toggle (PBR completeness filter) */
+QCheckBox#completeOnly {
+    color: $text_low;
+    font-size: 11px;
+    spacing: 6px;
+}
+QCheckBox#completeOnly:hover { color: $text; }
+QCheckBox#completeOnly::indicator {
+    width: 13px;
+    height: 13px;
+    border: 1px solid $border_hover;
+    border-radius: 3px;
+    background: $surface;
+}
+QCheckBox#completeOnly::indicator:checked {
+    background: $primary;
+    border-color: $primary;
+}
+
 /* ── Filter panel: add / sort / search / active-filter bar / empty hint ── */
 QPushButton#tagAddBtn {
     background: rgba(255,255,255,10);

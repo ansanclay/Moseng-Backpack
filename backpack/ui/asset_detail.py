@@ -1232,6 +1232,7 @@ class AssetDetailPanel(QWidget):
         if is_geo_cache(asset.filename):
             seq = detect_sequence(asset.path)
             if seq is not None:
+                self.dims_label.setStyleSheet("")
                 self.dims_label.setText(f"Sequence  {seq.summary()}")
                 self.dims_label.show()
 
@@ -1292,7 +1293,14 @@ class AssetDetailPanel(QWidget):
         total = sum(m.path.stat().st_size for m in mat.maps if m.path.exists())
         self.size_label.setText(f"{total / (1024*1024):.1f} MB total")
         self.size_label.show()
+
+        # PBR completeness warning (2-2): show which required maps are missing.
         self.dims_label.hide()
+        if not getattr(mat, "is_complete", True):
+            self.dims_label.setStyleSheet("color: #E6B232; font-weight: 600;")
+            self.dims_label.setText("⚠ Incomplete set — missing: "
+                                    + ", ".join(mat.missing_maps))
+            self.dims_label.show()
 
         self.stars.set_rating(mat.meta.rating)
         self.stars.show()
