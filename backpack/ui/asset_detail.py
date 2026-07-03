@@ -1224,7 +1224,16 @@ class AssetDetailPanel(QWidget):
         except:
             self.size_label.setText(asset.path.suffix)
         self.size_label.show()
+
+        # Geometry-cache sequences: show the frame-range summary
+        # (e.g. "1001-1250 (250 frames)") in the dims line.
         self.dims_label.hide()
+        from backpack.core.geo_probe import is_geo_cache, detect_sequence
+        if is_geo_cache(asset.filename):
+            seq = detect_sequence(asset.path)
+            if seq is not None:
+                self.dims_label.setText(f"Sequence  {seq.summary()}")
+                self.dims_label.show()
 
         self.stars.set_rating(asset.meta.rating)
         self.stars.show()

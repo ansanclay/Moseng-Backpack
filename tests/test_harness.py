@@ -336,5 +336,113 @@ def test_material_completeness_flag(small_library):
     assert "roughness" in by_name["Rock_Cracked"].missing_maps
 
 
+# ---------------------------------------------------------------------------
+# 7. (2-1) 지오메트리 캐시 프로브 / 시퀀스 / 프리뷰 카드
+# ---------------------------------------------------------------------------
+
+def test_geo_cache_detection():
+    from backpack.core import geo_probe as gp
+    assert gp.is_geo_cache("fire.1001.bgeo.sc")
+    assert gp.is_geo_cache("smoke.vdb")
+    assert gp.is_geo_cache("points.bgeo")
+    assert gp.is_geo_cache("mesh.geo")
+    assert not gp.is_geo_cache("albedo.png")
+    assert not gp.is_geo_cache("scene.hip")
+    # 이중 확장자는 긴 것 우선 매치
+    assert gp.cache_suffix("fire.1001.bgeo.sc") == ".bgeo.sc"
+    assert gp.cache_suffix("smoke.vdb") == ".vdb"
+
+
+def test_geo_sequence_detection(tmp_path):
+    from backpack.core import geo_probe as gp
+    for f in range(1001, 1011):
+        (tmp_path / f"fire.{f}.bgeo.sc").write_bytes(b"x")
+    (tmp_path / "unrelated.bgeo.sc").write_bytes(b"x")
+
+    seq = gp.detect_sequence(tmp_path / "fire.1003.bgeo.sc")
+    assert seq is not None
+    assert (seq.start, seq.end, seq.count) == (1001, 1010, 10)
+    assert seq.summary() == "1001-1010 (10 frames)"
+    # 대표 프레임은 중간 프레임
+    assert seq.representative.name == "fire.1006.bgeo.sc"
+    # 단일 파일은 시퀀스가 아니다
+    assert gp.detect_sequence(tmp_path / "unrelated.bgeo.sc") is None
+
+
+def test_geo_text_probe_counts(tmp_path):
+    from backpack.core import geo_probe as gp
+    geo = tmp_path / "box.geo"
+    geo.write_text('["fileversion","20.5.b","pointcount",8,"primitivecount",6,'
+                   '"attributes",[]]', encoding="utf-8")
+    info = gp.probe(geo)
+    assert info.point_count == 8
+    assert info.prim_count == 6
+
+
+def test_vdb_probe_graceful(tmp_path):
+    from backpack.core import geo_probe as gp
+    # 매직 + 파일버전(222) + 라이브러리 버전(8.1)만 있는 최소 헤더 → 그 이후는
+    # 잘려 있어도 파싱이 죽지 않고 확보한 필드는 유지해야 한다.
+    import struct
+    vdb = tmp_path / "smoke.vdb"
+    vdb.write_bytes(b"\x20BDV\x00\x00\x00\x00" + struct.pack("<III", 222, 8, 1))
+    info = gp.probe(vdb)
+    assert info.vdb_file_version == 222
+    assert info.vdb_lib_version == "8.1"
+    # 쓰레기 파일 → 예외 없이 기본 정보만
+    junk = tmp_path / "junk.vdb"
+    junk.write_bytes(b"NOT A VDB FILE")
+    info2 = gp.probe(junk)
+    assert info2.vdb_file_version is None
+
+
+def test_geo_preview_card_and_sequence_representative(tmp_path):
+    """카드 프리뷰가 512px JPEG로 생성되고, 시퀀스 멤버는 모두 대표 프레임의
+    프리뷰 하나로 귀결되어야 한다 (프레임당 카드 생성 금지)."""
+    from PIL import Image as PILImage
+    from backpack.core import preview as pv
+
+    for f in range(1001, 1006):
+        (tmp_path / f"fire.{f}.bgeo.sc").write_bytes(b"x" * 64)
+
+    p1 = pv.ensure_preview(tmp_path / "fire.1001.bgeo.sc")
+    p2 = pv.ensure_preview(tmp_path / "fire.1005.bgeo.sc")
+    assert p1 is not None and p1.exists()
+    assert p1 == p2, "시퀀스 멤버는 같은 대표 프리뷰를 공유해야 함"
+    assert "1003" in p1.name, "대표 프레임(중간)이 썸네일 대상이어야 함"
+
+    img = PILImage.open(p1)
+    assert img.size == (512, 512)
+
+    # 생성된 프리뷰는 .preview/ 캐시 폴더에 있고, 프레임 수만큼 늘어나지 않는다
+    cards = list((tmp_path / ".preview").glob("*.jpg"))
+    assert len(cards) == 1
+
+
+def test_geo_pointcloud_render(tmp_path):
+    """단순 'tuples' 인코딩의 ASCII .geo → 포인트 클라우드 렌더가 성공해야 한다."""
+    import json as _json
+    from backpack.core import geo_probe as gp
+
+    pts = [[x * 0.1, (x % 7) * 0.2, (x % 3) * 0.3] for x in range(200)]
+    doc = ["fileversion", "20.5", "pointcount", len(pts),
+           "attributes", ["pointattributes", [
+               [["scope", "public", "type", "numeric", "name", "P"],
+                ["size", 3, "storage", "fpreal32",
+                 "values", ["size", 3, "storage", "fpreal32", "tuples", pts]]],
+           ]]]
+    geo = tmp_path / "cloud.geo"
+    geo.write_text(_json.dumps(doc), encoding="utf-8")
+
+    loaded = gp.load_geo_points(geo)
+    assert loaded is not None
+    points, bbox = loaded
+    assert len(points) == 200
+
+    out = tmp_path / "cloud_preview.jpg"
+    ok = gp.generate_geo_preview(geo, out)
+    assert ok and out.exists()
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-v"]))

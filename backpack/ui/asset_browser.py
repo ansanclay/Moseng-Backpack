@@ -20,6 +20,7 @@ from PySide6.QtGui import (
 
 from backpack.core.scanner import ScannedMaterial, ScannedAsset
 from backpack.core.downscale import detect_resolution_tag
+from backpack.core.geo_probe import is_geo_cache as _is_geo_cache
 from backpack.ui.delegates.thumbnail_delegate import (
     ThumbnailDelegate, SPACER_ROLE, SIZE_ROLE, DATE_ROLE, DEPTH_ROLE,
 )
@@ -732,7 +733,8 @@ class AssetBrowser(QListView):
                     child.setData(a.filename, Qt.DisplayRole)
                     child.setData(("asset", a), Qt.UserRole)
                     ct = (str(a.preview_cache) if a.preview_cache and a.preview_cache.exists()
-                          else str(a.path) if a.path.suffix.lower() in _IMG_EXTS else "")
+                          else str(a.path) if (a.path.suffix.lower() in _IMG_EXTS
+                                               or _is_geo_cache(a.filename)) else "")
                     child.setData(ct, Qt.UserRole + 1)
                     child.setData("texture", Qt.UserRole + 2)
                     child.setData(a.sub_type, Qt.UserRole + 3)
@@ -754,7 +756,8 @@ class AssetBrowser(QListView):
             item.setData(asset.filename, Qt.DisplayRole)
             item.setData(("asset", asset), Qt.UserRole)
             thumb = (str(asset.preview_cache) if asset.preview_cache and asset.preview_cache.exists()
-                     else str(asset.path) if asset.path.suffix.lower() in _IMG_EXTS else "")
+                     else str(asset.path) if (asset.path.suffix.lower() in _IMG_EXTS
+                                              or _is_geo_cache(asset.filename)) else "")
             item.setData(thumb, Qt.UserRole + 1)
             item.setData(asset.asset_type, Qt.UserRole + 2)
             item.setData(asset.sub_type, Qt.UserRole + 3)

@@ -54,10 +54,14 @@ def preview_path_for(filepath: Path) -> Path:
 
 
 def ensure_preview(filepath: Path, force: bool = False) -> Path | None:
-    """Generate a 512px preview for an image file if it doesn't exist.
+    """Generate a 512px preview for an image or geometry-cache file.
 
     Returns the preview path, or None if the file can't be previewed.
     """
+    from backpack.core import geo_probe
+    if geo_probe.is_geo_cache(filepath.name):
+        return _ensure_geo_preview(filepath, force)
+
     if filepath.suffix.lower() not in _IMAGE_EXTS:
         return None
 
@@ -90,6 +94,27 @@ def ensure_preview(filepath: Path, force: bool = False) -> Path | None:
             return ppath
     except Exception:
         return None
+
+
+def _ensure_geo_preview(filepath: Path, force: bool = False) -> Path | None:
+    """Preview for a geometry cache (.bgeo/.vdb/…). For sequences only the
+    representative (middle) frame gets a card; every member of the sequence
+    resolves to that one preview file."""
+    from backpack.core import geo_probe
+
+    seq = geo_probe.detect_sequence(filepath)
+    target = seq.representative if seq is not None else filepath
+    ppath = preview_path_for(target)
+
+    if not force and ppath.exists():
+        try:
+            if ppath.stat().st_mtime >= target.stat().st_mtime:
+                return ppath
+        except OSError:
+            return ppath
+
+    ok = geo_probe.generate_geo_preview(target, ppath, PREVIEW_SIZE, seq)
+    return ppath if ok else None
 
 
 def generate_previews_for_folder(folder: Path, since: float | None = None) -> int:

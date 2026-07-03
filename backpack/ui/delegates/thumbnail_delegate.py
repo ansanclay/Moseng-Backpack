@@ -166,6 +166,7 @@ class _DecodeJob(QRunnable):
         self._signals  = signals
 
     def run(self):
+        from backpack.core.geo_probe import is_geo_cache
         ext = Path(self._path).suffix.lower()
         if ext in _HDR_EXTS:
             # Generate PREVIEWS/<rel>/<stem>.jpeg on first view, then decode that.
@@ -175,6 +176,13 @@ class _DecodeJob(QRunnable):
             img = (_decode_standard(str(preview), self._max)
                    if preview and preview.exists()
                    else _decode_hdr(self._path, self._max))
+        elif is_geo_cache(Path(self._path).name):
+            # Geometry caches (.bgeo/.vdb/…): generate the info-card / point
+            # cloud preview on first view (worker thread), then decode it.
+            from backpack.core.preview import ensure_preview
+            preview = ensure_preview(Path(self._path))
+            img = (_decode_standard(str(preview), self._max)
+                   if preview and preview.exists() else None)
         else:
             img = _decode_standard(self._path, self._max)
         self._signals.ready.emit(self._key, img)
