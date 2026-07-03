@@ -9,6 +9,7 @@ Folder structure:
 """
 
 import json
+import logging
 import os
 import re
 from dataclasses import dataclass, field
@@ -151,6 +152,7 @@ _SKIP_EXTS = {".json", ".db", ".db-wal", ".db-shm", ".rat"}
 _SCAN_SKIP_DIRS = frozenset({
     PREVIEWS_DIR_NAME, JSON_DIR_NAME, ".thumbs", "__MACOSX",
     ".preview", ".json",                  # keep legacy names for safety
+    ".index",                             # SQLite scan index (core/index.py)
     "previews", "Previews",               # Quixel auxiliary preview dir
     "thumbs", "Thumbs",                   # Quixel auxiliary thumbs dir
 })
@@ -456,7 +458,27 @@ def _scan_model_asset_folder(
 
 
 def scan_backpack(backpack_root: Path) -> tuple[list[ScannedMaterial], list[ScannedAsset]]:
-    """Scan the entire BACKPACK folder tree.
+    """Scan the entire BACKPACK folder tree, using the SQLite index when possible.
+
+    An existing index (BACKPACK/.index/library.db) is refreshed incrementally
+    (unchanged folders are never re-entered) and read back; the first run does
+    a full scan and builds the index. Any index failure falls back to a plain
+    full scan — deleting BACKPACK/.index is always safe.
+
+    Returns:
+        (materials, loose_assets) - materials from Materials/, loose assets from other folders.
+    """
+    try:
+        from backpack.core import index as _index
+        return _index.scan_backpack_indexed(backpack_root)
+    except Exception:
+        logging.getLogger(__name__).exception(
+            "scan index unavailable — falling back to full scan")
+        return _scan_backpack_full(backpack_root)
+
+
+def _scan_backpack_full(backpack_root: Path) -> tuple[list[ScannedMaterial], list[ScannedAsset]]:
+    """Full (index-free) scan of the BACKPACK folder tree.
 
     Returns:
         (materials, loose_assets) - materials from Materials/, loose assets from other folders.

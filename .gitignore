@@ -3,6 +3,7 @@ __pycache__/
 *.pyo
 .claude/
 .preview/
+.index/
 *.db
 *.db-wal
 *.db-shm

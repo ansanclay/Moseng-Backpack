@@ -33,6 +33,10 @@ Moseng Backpack is a PySide6 desktop app for browsing a structured asset library
 
 Every asset file has a sidecar at `<parent>/.json/<stem>_backpack.json` (`AssetMeta`). Every material folder has `<folder>/.json/<folder_name>_backpack.json` (`MaterialMeta`). Old sibling-JSON paths are auto-migrated on first read. Write/read via `core/metadata.py`.
 
+### Scan index
+
+`core/index.py` — SQLite cache (`BACKPACK/.index/library.db`, stdlib `sqlite3`) that makes repeat full-tree scans near-instant. `scan_backpack()` uses it automatically: first run does a full scan and stores it; later runs `os.stat` every recorded folder and re-walk only subtrees whose directory mtime changed (unchanged folders are never re-entered). Metadata writes in `core/metadata.py` mirror into the index's `metadata` table so tag/rating/notes edits stay current without re-reading sidecars. **The sidecars remain the source of truth — deleting `BACKPACK/.index/` is always safe** (rebuilt on next scan). Limitation: in-place file edits inside an unchanged folder aren't detected by the incremental pass; `build_index(root, force=True)` does a full rebuild. Note: per-navigation scans (`scan_folder_recursive`) do not use the index.
+
 ### Preview cache
 
 `core/preview.py` generates 512×512 JPEG thumbnails at `<source_folder>/.preview/<stem>_preview.jpg` using Pillow (EXR/HDR via imageio + Reinhard tone-mapping). `sync_previews()` / `clean_orphaned_previews()` are triggered by the Refresh button. Thumbnail loading is fast only when preview files exist; falling back to full-size originals is slow.

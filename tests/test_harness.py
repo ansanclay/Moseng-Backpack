@@ -247,7 +247,6 @@ def test_metadata_missing_returns_default(small_library):
 #    — 1-1 SQLite 인덱스 작업이 들어간 뒤에만 skip 해제
 # ---------------------------------------------------------------------------
 
-@pytest.mark.skip(reason="1-1 SQLite 인덱스 구현 후 core.index import해서 활성화할 것")
 def test_index_matches_full_scan(small_library):
     from backpack.core import index as index_mod  # noqa: E402
 
@@ -260,7 +259,6 @@ def test_index_matches_full_scan(small_library):
     assert full_names == indexed_names
 
 
-@pytest.mark.skip(reason="1-1 SQLite 인덱스 구현 후 활성화")
 def test_index_incremental_skips_unchanged(small_library):
     """
     두 번째 스캔은 mtime이 안 바뀐 폴더를 재귀 진입하지 않아야 한다.
@@ -303,7 +301,6 @@ def test_benchmark_full_scan_baseline(big_library, capsys):
     assert len(materials) == n
 
 
-@pytest.mark.skip(reason="1-1 SQLite 인덱스 구현 후 활성화 — 두 번째 스캔이 첫 스캔보다 확연히 빨라야 함")
 def test_benchmark_second_scan_is_faster(big_library, capsys):
     from backpack.core import index as index_mod  # noqa: E402
 

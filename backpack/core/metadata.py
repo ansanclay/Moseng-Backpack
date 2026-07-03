@@ -10,6 +10,7 @@ Call set_backpack_root() once at startup (main_window.init_drive).
 """
 
 import json
+import logging
 from pathlib import Path
 from dataclasses import dataclass, field, asdict
 from typing import Optional
@@ -116,11 +117,27 @@ def read_asset_meta(filepath: Path) -> AssetMeta:
         return AssetMeta()
 
 
+def _mirror_to_index(target: Path, meta) -> None:
+    """Keep the SQLite scan index (core/index.py) in step with a sidecar write.
+    The sidecar stays the source of truth; the index is just a cache, so any
+    failure here is logged and otherwise ignored."""
+    if not _backpack_root:
+        return
+    try:
+        from backpack.core import index as _index
+        _index.update_metadata(_backpack_root, target,
+                               meta.tags, meta.rating, meta.notes)
+    except Exception:
+        logging.getLogger(__name__).exception(
+            "index metadata mirror failed for %s", target)
+
+
 def write_asset_meta(filepath: Path, meta: AssetMeta):
-    """Write metadata for an asset file into BACKPACK/JSON/."""
+    """Write metadata for an asset file into BACKPACK/JSON/ (+ index mirror)."""
     jp = json_path_for_file(filepath)
     jp.parent.mkdir(parents=True, exist_ok=True)
     jp.write_text(json.dumps(asdict(meta), indent=2, ensure_ascii=False), encoding="utf-8")
+    _mirror_to_index(filepath, meta)
 
 
 def read_material_meta(folder: Path) -> MaterialMeta:
@@ -150,10 +167,11 @@ def read_material_meta(folder: Path) -> MaterialMeta:
 
 
 def write_material_meta(folder: Path, meta: MaterialMeta):
-    """Write metadata for a material folder into BACKPACK/JSON/."""
+    """Write metadata for a material folder into BACKPACK/JSON/ (+ index mirror)."""
     jp = json_path_for_material(folder)
     jp.parent.mkdir(parents=True, exist_ok=True)
     jp.write_text(json.dumps(asdict(meta), indent=2, ensure_ascii=False), encoding="utf-8")
+    _mirror_to_index(folder, meta)
 
 
 def delete_asset_meta(filepath: Path):
