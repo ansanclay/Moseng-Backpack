@@ -15,6 +15,9 @@ pub enum Slot {
     Left,
     LeftBottom,
     Right,
+    RightBottom,
+    /// Below the Explorer.
+    Bottom,
 }
 
 pub trait Extension {
@@ -39,5 +42,8 @@ pub fn builtin() -> Vec<Box<dyn Extension>> {
         Box::new(ext::filter::Filter::default()),
         Box::new(ext::inspector::Inspector::default()),
         Box::new(ext::importer::Importer::default()),
+        Box::new(ext::houdini::Houdini::default()),
+        Box::new(ext::collection::Collection::default()),
+        Box::new(ext::synapse::Synapse::default()),
     ]
 }

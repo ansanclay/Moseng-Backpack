@@ -493,6 +493,7 @@ dependencies = [
  "open",
  "rfd",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

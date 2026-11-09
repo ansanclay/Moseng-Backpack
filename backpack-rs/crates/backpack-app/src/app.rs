@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use backpack_core::settings::AppSettings;
 use egui::{Color32, RichText, Ui};
-use egui_dock::{DockArea, DockState, NodeIndex, TabViewer};
+use egui_dock::{DockArea, DockState, NodeIndex, SurfaceIndex, TabViewer};
 use serde::{Deserialize, Serialize};
 
 use crate::event::Event;
@@ -21,6 +21,9 @@ pub enum Tab {
 }
 
 const DOCK_KEY: &str = "dock_layout_v1";
+/// Extension ids present when the layout was last saved — anything newer is
+/// added at its default slot; panels the user closed stay closed.
+const KNOWN_KEY: &str = "known_extensions_v1";
 
 struct SettingsDraft {
     drive: String,
@@ -48,7 +51,8 @@ fn default_layout(exts: &[Box<dyn Extension>]) -> DockState<Tab> {
     let mut dock = DockState::new(vec![Tab::Explorer]);
     let surface = dock.main_surface_mut();
     let mut center = NodeIndex::root();
-    let (left, left_bottom, right) = (tabs(Slot::Left), tabs(Slot::LeftBottom), tabs(Slot::Right));
+    let (left, left_bottom) = (tabs(Slot::Left), tabs(Slot::LeftBottom));
+    let (right, right_bottom, bottom) = (tabs(Slot::Right), tabs(Slot::RightBottom), tabs(Slot::Bottom));
     if !left.is_empty() {
         let [c, l] = surface.split_left(center, 0.8, left);
         center = c;
@@ -59,9 +63,57 @@ fn default_layout(exts: &[Box<dyn Extension>]) -> DockState<Tab> {
         center = surface.split_left(center, 0.8, left_bottom)[0];
     }
     if !right.is_empty() {
-        surface.split_right(center, 0.72, right);
+        let [c, r] = surface.split_right(center, 0.72, right);
+        center = c;
+        if !right_bottom.is_empty() {
+            surface.split_below(r, 0.72, right_bottom);
+        }
+    } else if !right_bottom.is_empty() {
+        center = surface.split_right(center, 0.72, right_bottom)[0];
+    }
+    if !bottom.is_empty() {
+        surface.split_below(center, 0.64, bottom);
     }
     dock
+}
+
+/// Put an extension's tab where its default slot is in an existing layout:
+/// beside a tab sharing the slot, else under its natural neighbour, else in
+/// a new column.
+fn place_tab(dock: &mut DockState<Tab>, exts: &[Box<dyn Extension>], id: &str) {
+    let tab = Tab::Extension(id.to_string());
+    let Some(slot) = exts.iter().find(|e| e.id() == id).map(|e| e.default_slot()) else { return };
+    let find_slot = |dock: &DockState<Tab>, s: Slot| {
+        exts.iter()
+            .filter(|e| e.default_slot() == s && e.id() != id)
+            .find_map(|e| dock.find_tab(&Tab::Extension(e.id().into())))
+    };
+    if let Some(path) = find_slot(dock, slot) {
+        dock[path.node_path()].append_tab(tab);
+        return;
+    }
+    let anchor = match slot {
+        Slot::RightBottom => find_slot(dock, Slot::Right),
+        Slot::LeftBottom => find_slot(dock, Slot::Left),
+        Slot::Bottom => dock.find_tab(&Tab::Explorer),
+        Slot::Left | Slot::Right => None,
+    }
+    .filter(|p| p.surface == SurfaceIndex::main());
+    let surface = dock.main_surface_mut();
+    match (anchor, slot) {
+        (Some(p), Slot::Bottom) => {
+            surface.split_below(p.node, 0.64, vec![tab]);
+        }
+        (Some(p), _) => {
+            surface.split_below(p.node, 0.7, vec![tab]);
+        }
+        (None, Slot::Left | Slot::LeftBottom) => {
+            surface.split_left(NodeIndex::root(), 0.8, vec![tab]);
+        }
+        (None, _) => {
+            surface.split_right(NodeIndex::root(), 0.75, vec![tab]);
+        }
+    }
 }
 
 /// A restored layout is used only if it still matches the registry.
@@ -138,11 +190,32 @@ impl BackpackApp {
         let host = Host::new(&cc.egui_ctx, settings);
         host.palette.apply(&cc.egui_ctx);
         let extensions = extension::builtin();
-        let dock = cc
+        let restored = cc
             .storage
             .and_then(|s| eframe::get_value::<DockState<Tab>>(s, DOCK_KEY))
-            .filter(|d| layout_is_valid(d, &extensions))
-            .unwrap_or_else(|| default_layout(&extensions));
+            .filter(|d| layout_is_valid(d, &extensions));
+        let dock = match restored {
+            Some(mut dock) => {
+                // Layouts saved before the known-list existed: everything in them is known.
+                let known: Vec<String> =
+                    cc.storage.and_then(|s| eframe::get_value(s, KNOWN_KEY)).unwrap_or_else(|| {
+                        dock.iter_all_tabs()
+                            .filter_map(|(_, t)| match t {
+                                Tab::Extension(id) => Some(id.clone()),
+                                Tab::Explorer => None,
+                            })
+                            .collect()
+                    });
+                for ext in &extensions {
+                    let id = ext.id();
+                    if !known.iter().any(|k| k == id) && dock.find_tab(&Tab::Extension(id.into())).is_none() {
+                        place_tab(&mut dock, &extensions, id);
+                    }
+                }
+                dock
+            }
+            None => default_layout(&extensions),
+        };
         let explorer = Explorer::new(&host);
         let mut app = Self { host, explorer, extensions, dock, draft: None, window_size: None };
         app.host.init_library();
@@ -169,18 +242,7 @@ impl BackpackApp {
     fn focus_extension(&mut self, id: &str) {
         let tab = Tab::Extension(id.to_string());
         if self.dock.find_tab(&tab).is_none() {
-            let slot = self.extensions.iter().find(|e| e.id() == id).map(|e| e.default_slot());
-            let sibling = self
-                .extensions
-                .iter()
-                .filter(|e| Some(e.default_slot()) == slot && e.id() != id)
-                .find_map(|e| self.dock.find_tab(&Tab::Extension(e.id().into())));
-            match sibling {
-                Some(path) => self.dock[path.node_path()].append_tab(tab.clone()),
-                None => {
-                    self.dock.main_surface_mut().split_right(NodeIndex::root(), 0.75, vec![tab.clone()]);
-                }
-            }
+            place_tab(&mut self.dock, &self.extensions, id);
         }
         if let Some(path) = self.dock.find_tab(&tab) {
             let _ = self.dock.set_active_tab(path);
@@ -428,6 +490,8 @@ impl eframe::App for BackpackApp {
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         eframe::set_value(storage, DOCK_KEY, &self.dock);
+        let known: Vec<&str> = self.extensions.iter().map(|e| e.id()).collect();
+        eframe::set_value(storage, KNOWN_KEY, &known);
         let s = &mut self.host.settings;
         s.grid_card_size = self.explorer.card_size() as i64;
         if let Some(size) = self.window_size {

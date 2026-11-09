@@ -173,36 +173,29 @@ impl Explorer {
     // ── Toolbar ─────────────────────────────────────────────────────────────
 
     fn toolbar(&mut self, ui: &mut Ui, host: &mut Host) {
-        let mut go_to = None;
+        let mut go_to: Option<PathBuf> = None;
         ui.horizontal(|ui| {
-            let Some(loc) = &host.location else {
+            let crumbs = host.crumbs();
+            if crumbs.is_empty() {
                 ui.label(RichText::new("Explorer").strong());
                 return;
-            };
-            match host.tree_of(loc.source).and_then(|t| t.chain_to(&loc.node.disk_path)) {
-                Some(chain) => {
-                    for (i, n) in chain.iter().enumerate() {
-                        if i > 0 {
-                            ui.label(RichText::new("›").color(host.palette.weak));
-                        }
-                        let last = i + 1 == chain.len();
-                        let text =
-                            if last { RichText::new(&n.display_name).strong() } else { RichText::new(&n.display_name) };
-                        if ui.add(egui::Button::new(text).frame(false)).clicked() && !last {
-                            go_to = Some(((*n).clone(), loc.source));
-                        }
-                    }
+            }
+            for (i, (label, path)) in crumbs.iter().enumerate() {
+                if i > 0 {
+                    ui.label(RichText::new("›").color(host.palette.weak));
                 }
-                None => {
-                    ui.label(RichText::new(&loc.node.display_name).strong());
+                let last = i + 1 == crumbs.len();
+                let text = if last { RichText::new(label).strong() } else { RichText::new(label) };
+                if ui.add(egui::Button::new(text).frame(false)).clicked() && !last {
+                    go_to = Some(path.clone());
                 }
             }
             if host.scanning {
                 ui.spinner();
             }
         });
-        if let Some((node, source)) = go_to {
-            host.open_location(node, source);
+        if let Some(path) = go_to {
+            host.open_folder_path(&path);
         }
 
         ui.horizontal(|ui| {
@@ -368,6 +361,14 @@ impl Explorer {
             }
         }
         ui.separator();
+        if ui.button("Add to Collection").clicked() {
+            if !host.is_selected(&path) {
+                host.set_selection(vec![path.clone()]);
+            }
+            host.emit(Event::CollectSelection);
+            host.emit(Event::FocusExtension("collection"));
+            ui.close();
+        }
         if ui.button("Inspect").clicked() {
             if !host.is_selected(&path) {
                 host.set_selection(vec![path]);

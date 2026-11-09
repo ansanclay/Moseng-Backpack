@@ -27,4 +27,6 @@ pub enum Event {
     LibraryChanged,
     /// Bring an extension's tab to the front (opening it if closed).
     FocusExtension(&'static str),
+    /// Add the Explorer selection to the Collection tray.
+    CollectSelection,
 }

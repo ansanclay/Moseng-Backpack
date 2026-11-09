@@ -8,6 +8,8 @@
 pub mod filter;
 pub mod folder_model;
 pub mod geo;
+pub mod graph;
+pub mod houdini;
 pub mod import;
 pub mod index;
 pub mod map_detector;

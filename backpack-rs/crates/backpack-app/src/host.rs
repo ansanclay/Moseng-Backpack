@@ -264,12 +264,30 @@ impl Host {
         }
     }
 
+    /// Path of the open folder as (label, folder) pairs: the tree nodes down
+    /// to it, plus plain sub-folders when it is an ad-hoc folder below a node.
+    pub fn crumbs(&self) -> Vec<(String, PathBuf)> {
+        let Some(loc) = &self.location else { return Vec::new() };
+        let path = &loc.node.disk_path;
+        let fallback = vec![(loc.node.display_name.clone(), path.clone())];
+        let Some(tree) = self.tree_of(loc.source) else { return fallback };
+        let node_crumbs =
+            |chain: Vec<&FolderNode>| chain.iter().map(|n| (n.display_name.clone(), n.disk_path.clone())).collect();
+        if let Some(chain) = tree.chain_to(path) {
+            return node_crumbs(chain);
+        }
+        let Some(anchor) = deepest_node_containing(tree, path) else { return fallback };
+        let mut out: Vec<(String, PathBuf)> = tree.chain_to(&anchor.disk_path).map(node_crumbs).unwrap_or_default();
+        let mut cur = anchor.disk_path.clone();
+        for c in pyfs::strip_prefix_ci(path, &anchor.disk_path).unwrap_or_default().components() {
+            cur.push(c);
+            out.push((folder_model::disk_to_display(&c.as_os_str().to_string_lossy()), cur.clone()));
+        }
+        out
+    }
+
     pub fn breadcrumb(&self) -> String {
-        let Some(loc) = &self.location else { return String::new() };
-        self.tree_of(loc.source)
-            .map(|t| t.breadcrumb_display(&loc.node.disk_path))
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| loc.node.display_name.clone())
+        self.crumbs().into_iter().map(|(label, _)| label).collect::<Vec<_>>().join("  ›  ")
     }
 
     // ── Navigation / scanning ───────────────────────────────────────────────
@@ -288,6 +306,51 @@ impl Host {
         self.location = Some(Location { node, scan_root, source });
         self.start_scan();
         self.emit(Event::FolderOpened);
+    }
+
+    /// Open any folder in the Explorer: its tree node if it has one,
+    /// otherwise an ad-hoc node scanned like its nearest tree ancestor (e.g.
+    /// a `SOURCE_*` container inside PBR Materials). Python's Synapse fell
+    /// back to the library root for such folders.
+    pub fn open_folder_path(&mut self, path: &Path) {
+        let mut target: Option<(FolderNode, Source)> = None;
+        for source in [Source::Library, Source::Project] {
+            let Some(tree) = self.tree_of(source) else { continue };
+            if let Some(node) = tree.find(path) {
+                target = Some((node.clone(), source));
+                break;
+            }
+            let Some(anchor) = deepest_node_containing(tree, path) else { continue };
+            let mode = match anchor.scan_mode {
+                ScanMode::None if ["Materials", "Images", "Models"].contains(&anchor.disk_name.as_str()) => {
+                    folder_model::infer_scan_mode(&anchor.disk_name)
+                }
+                ScanMode::None => {
+                    target = Some((anchor.clone(), source));
+                    break;
+                }
+                mode => mode,
+            };
+            let name = pyfs::file_name(path);
+            target = Some((
+                FolderNode {
+                    display_name: folder_model::disk_to_display(&name),
+                    disk_name: name,
+                    disk_path: path.to_path_buf(),
+                    scan_mode: mode,
+                    default_tags: Vec::new(),
+                    children: Vec::new(),
+                    user_added: false,
+                    is_category: false,
+                    is_quixel: anchor.is_quixel,
+                },
+                source,
+            ));
+            break;
+        }
+        if let Some((node, source)) = target {
+            self.open_location(node, source);
+        }
     }
 
     /// Re-scan the open folder (selection is kept where items still exist).
@@ -639,6 +702,18 @@ impl Host {
         }
         out
     }
+}
+
+/// The deepest tree node whose folder contains `path`.
+fn deepest_node_containing<'a>(tree: &'a FolderNode, path: &Path) -> Option<&'a FolderNode> {
+    let mut best: Option<&FolderNode> = None;
+    tree.walk(&mut |n| {
+        let inside = pyfs::strip_prefix_ci(path, &n.disk_path).is_some();
+        if inside && best.is_none_or(|b| n.disk_path.components().count() > b.disk_path.components().count()) {
+            best = Some(n);
+        }
+    });
+    best
 }
 
 /// Previews for freshly imported files, on up to 8 threads.

@@ -4,7 +4,76 @@ use std::path::Path;
 
 use backpack_core::folder_model::FolderNode;
 use backpack_core::pyfs;
-use egui::{Color32, CornerRadius, FontId, RichText, Sense, Stroke, StrokeKind, Ui, vec2};
+use egui::{Align2, Color32, CornerRadius, FontId, Rect, RichText, Sense, Stroke, StrokeKind, Ui, Vec2, vec2};
+
+use crate::theme::Palette;
+use crate::thumbs::{GRID_PX, Thumb, ThumbCache};
+use crate::util;
+
+/// A compact clickable card: thumbnail, title, subtitle.
+#[allow(clippy::too_many_arguments)]
+pub fn thumb_card(
+    ui: &mut Ui,
+    thumbs: &mut ThumbCache,
+    pal: &Palette,
+    key: &Path,
+    source: Option<&Path>,
+    cache: Option<&Path>,
+    title: &str,
+    subtitle: &str,
+    selected: bool,
+    size: Vec2,
+) -> egui::Response {
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    let resp = ui.interact(rect, egui::Id::new(("thumb-card", key)), Sense::click());
+    let painter = ui.painter().clone();
+    let bg = if selected {
+        pal.accent_bg
+    } else if resp.hovered() {
+        pal.card_hover
+    } else {
+        pal.card
+    };
+    painter.rect_filled(rect, 6.0, bg);
+    if selected {
+        painter.rect_stroke(rect, 6.0, Stroke::new(1.5, pal.accent), StrokeKind::Inside);
+    }
+    let pad = 5.0;
+    let side = size.x - 2.0 * pad;
+    let thumb_rect = Rect::from_min_size(rect.min + vec2(pad, pad), vec2(side, side));
+    painter.rect_filled(thumb_rect, 4.0, pal.thumb_bg);
+    match source.map(|s| thumbs.get(s, cache, GRID_PX)) {
+        Some(Thumb::Ready(id, tex)) => {
+            let r = util::fit_rect(tex, thumb_rect.shrink(2.0));
+            painter.image(id, r, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
+        }
+        Some(Thumb::Pending) => {
+            painter.text(thumb_rect.center(), Align2::CENTER_CENTER, "…", FontId::proportional(16.0), pal.weak);
+        }
+        _ => {
+            painter.text(
+                thumb_rect.center(),
+                Align2::CENTER_CENTER,
+                util::ext_label(key),
+                FontId::proportional(18.0),
+                pal.weak,
+            );
+        }
+    }
+    let w = size.x - 2.0 * pad;
+    let y = thumb_rect.max.y + 4.0;
+    painter.galley(
+        egui::pos2(rect.min.x + pad, y),
+        util::truncated(&painter, title, FontId::proportional(12.0), pal.text, w),
+        pal.text,
+    );
+    painter.galley(
+        egui::pos2(rect.min.x + pad, y + 16.0),
+        util::truncated(&painter, subtitle, FontId::proportional(10.5), pal.weak, w),
+        pal.weak,
+    );
+    resp
+}
 
 /// What happened in a folder tree this frame.
 #[derive(Default)]

@@ -14,3 +14,4 @@ log = "0.4.35"
 open = "5.4.5"
 rfd = "0.18.0"
 serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }

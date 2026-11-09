@@ -30,10 +30,11 @@ restores the last folder and project, and remembers the panel layout.
 
 | Path | What it is |
 |---|---|
-| `crates/backpack-core` | Headless library layer — a data-compatible port of `backpack/core`: scanner, PBR map detection, JSON sidecars, preview cache, SQLite index, geometry-cache probes, tag registry, settings, folder trees, filtering, import. No UI code. |
+| `crates/backpack-core` | Headless library layer — a data-compatible port of `backpack/core`: scanner, PBR map detection, JSON sidecars, preview cache, SQLite index, geometry-cache probes, tag registry, settings, folder trees, filtering, import, the Synapse graph model and the Houdini bridge protocol. No UI code. |
 | `crates/backpack-app` | The desktop app (egui / eframe + egui_dock). |
 | `tools/xcheck_scan.py` | Scans one library with both cores and diffs every field. |
 | `tools/xcheck_sync.py` | Runs Refresh (sidecars → previews → cleanup) with both cores on twin libraries and diffs the results byte-for-byte. |
+| `tools/xcheck_graph.py` | Builds the Synapse graph with the Python `SynapseView` (headless Qt) and the Rust port and diffs nodes, edges and caps. |
 
 ## Architecture: an Explorer host with extensions
 
@@ -44,10 +45,10 @@ restores the last folder and project, and remembers the panel layout.
             └───────▲───────────────────────▲──────────────────▲──────────┘
                     │ read / write           │                  │
    ┌────────────────┴───┐   events   ┌───────┴──────┐   ┌───────┴──────┐
-   │ Explorer (center,  │◀──────────▶│  Library     │   │  Inspector   │  …
+   │ Explorer (center,  │◀──────────▶│  Library     │   │  Inspector   │
    │ always present)    │            │  Projects    │   │  Importer    │
-   └────────────────────┘            │  Filter      │   │              │
-                                     └──────────────┘   └──────────────┘
+   └────────────────────┘            │  Filter      │   │  Houdini     │
+     Synapse · Collection (below)    └──────────────┘   └──────────────┘
 ```
 
 * **Host** (`host.rs`) owns everything shared: the trees, the open folder and
@@ -68,21 +69,36 @@ restores the last folder and project, and remembers the panel layout.
    pub trait Extension {
        fn id(&self) -> &'static str;                     // stable: layout + View menu
        fn title(&self, host: &Host) -> String;            // tab title
-       fn default_slot(&self) -> Slot;                    // Left / LeftBottom / Right
+       fn default_slot(&self) -> Slot;                    // Left / LeftBottom / Right / RightBottom / Bottom
        fn ui(&mut self, ui: &mut egui::Ui, host: &mut Host);
        fn on_event(&mut self, event: &Event, host: &mut Host) {}
    }
    ```
 
 2. Add it to `extension::builtin()`. That's all — it gets a tab in the default
-   layout, an entry in the **View** menu, and every event.
+   layout (and is added to existing saved layouts the first time it appears),
+   an entry in the **View** menu, and every event.
 
-Built-in extensions: **Library** (BACKPACK folder tree, user sub-folders),
-**Projects** (open / scaffold a project from the template), **Filter** (tag
-chips with a virtual *Favorites* tag, resolution chips, complete-PBR-sets
-switch), **Inspector** (preview, file facts, geometry-cache info, map list,
-favorite / rating / tags / notes editing), **Importer** (drop files anywhere,
-detected type and PBR groups, destination folder).
+Built-in extensions:
+
+* **Library** — the BACKPACK folder tree, user sub-folders.
+* **Projects** — open / scaffold a project from the template.
+* **Filter** — tag chips with a virtual *Favorites* tag, resolution chips,
+  complete-PBR-sets switch.
+* **Inspector** — preview, file facts, geometry-cache info, map list,
+  favorite / rating / tags / notes editing.
+* **Importer** — drop files anywhere, detected type and PBR groups,
+  destination folder.
+* **Synapse** — force-directed graph of the open folder: items link to their
+  folders (structure) and to tag hubs (relationships), coloured by type
+  (caches pink, `*backup*` folders grey, …). Hover spotlights links; click an
+  item to select it, double-click to open it; double-click a folder to open
+  it in the Explorer. "Show all connections" lifts the 140-item cap to 300.
+* **Collection** — a session tray: right-click → *Add to Collection* (or
+  *Add Selection*) gathers items from any folder; never touches the disk.
+* **Houdini** — sends the selected material (full RS material network) or
+  texture (node in the active RS Material Builder) to *Backpack for Houdini*
+  on TCP 29700; connection status is polled every 3 s.
 
 ## Data compatibility with the Python app
 
@@ -101,6 +117,11 @@ How this was verified:
   1,570 loose files identical field for field**, plus a synthetic library of
   edge cases (unicode, mixed case, Quixel resolution folders, hidden dirs…);
 * `xcheck_sync.py` → **sidecars byte-identical**, same preview files, same counts;
+* `xcheck_graph.py` → Synapse graphs **identical node for node and edge for
+  edge**, including the caps (140 / 300 of 3,180 items, 300 folders) on the
+  real library;
+* Houdini payloads for the same material are identical (key order included),
+  checked against a mock *Backpack for Houdini* server;
 * `settings.json` written by the Rust app is byte-identical to what Python writes.
 
 Speed: scanning that whole library is ≈ 3× faster than Python (0.6 s vs 1.7 s);
@@ -121,6 +142,14 @@ and the incremental refresh 1.7×.
 5. Scans, previews and stats run in parallel; output order is unchanged.
 6. Recursive walks stop at depth 64 (guards against junction/symlink cycles);
    junctions are not descended by `rglob`/`os.walk`-style walks.
+7. **Synapse folder navigation** — double-clicking a folder that isn't a
+   library tree node (e.g. `SOURCE_Texturescom`) opens that folder, scanned
+   like its nearest tree ancestor; Python fell back to the library root.
+   Clicking an item node also selects it (Python only supported double-click).
+8. **Houdini sends run in the background** — Python sent on the UI thread and
+   could freeze it for up to the 4 s timeout.
+9. The Collection is added to from the Explorer's context menu as well as
+   from its own *Add Selection* button.
 
 Kept for parity on purpose: the scanner's folder heuristics, including a quirk
 where a container is mistaken for a material when a child folder name happens
@@ -129,8 +158,8 @@ hides that container's materials. Changing it would change what both apps show.
 
 ## Not ported yet
 
-Synapse graph, Collections, Quick-Open, the Houdini bridge (TCP 29700),
-custom title bar & themes, resolution downscale tools, the filesystem watcher
+Quick-Open (Ctrl+K), the 3D material viewer, resolution downscale tools,
+tag-head management, custom title bar & themes, the filesystem watcher
 (auto-reload), splash screen, multiple Explorer instances with panel wiring,
 "Reset metadata".
 
@@ -139,8 +168,8 @@ custom title bar & themes, resolution downscale tools, the filesystem watcher
 ## 한국어
 
 Moseng Backpack을 Rust로 다시 만든 버전입니다. **Explorer가 호스트이고,
-나머지 패널(Library·Projects·Filter·Inspector·Importer)은 모두 Explorer에
-붙는 익스텐션**이라는 구조로 재구성했습니다. Python 앱과 같은 라이브러리
+나머지 패널(Library·Projects·Filter·Inspector·Importer·Synapse·Collection·Houdini)은
+모두 Explorer에 붙는 익스텐션**이라는 구조로 재구성했습니다. Python 앱과 같은 라이브러리
 파일(설정·사이드카·프리뷰·태그·인덱스)을 그대로 읽고 쓰므로 두 앱을 같은
 `BACKPACK` 드라이브에서 함께 쓸 수 있습니다.
 
@@ -148,5 +177,6 @@ Moseng Backpack을 Rust로 다시 만든 버전입니다. **Explorer가 호스�
 * 익스텐션 추가: `src/ext/`에 `Extension` 트레이트를 구현하고 `extension::builtin()`에 등록하면
   기본 레이아웃 탭·View 메뉴·이벤트 수신이 자동으로 붙습니다.
 * 검증: Python 회귀 하네스 31개 전부 통과, 실제 라이브러리(파일 22,479개) 스캔 결과가 Python과
-  필드 단위로 동일, Refresh 결과 사이드카가 바이트 단위로 동일.
+  필드 단위로 동일, Refresh 결과 사이드카가 바이트 단위로 동일, Synapse 그래프가 노드·엣지 단위로 동일,
+  Houdini 전송 페이로드가 동일.
 * Python과 의도적으로 다른 점과 아직 이식하지 않은 기능은 위 영문 섹션에 정리되어 있습니다.

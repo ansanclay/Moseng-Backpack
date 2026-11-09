@@ -95,8 +95,8 @@ fn system_font(file: &str) -> Option<Vec<u8>> {
     dirs.into_iter().find_map(|d| std::fs::read(d.join(file)).ok())
 }
 
-/// Segoe UI (as the Python app) with Malgun Gothic as fallback so Korean
-/// file names render; egui's bundled fonts stay as the last fallback.
+/// Segoe UI (as the Python app), then egui's bundled fonts, then Malgun
+/// Gothic (Korean file names) and Segoe UI Symbol as fallbacks.
 pub fn install_fonts(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
     let mut primary = Vec::new();
@@ -108,6 +108,11 @@ pub fn install_fonts(ctx: &egui::Context) {
     if let Some(bytes) = system_font("malgun.ttf") {
         fonts.font_data.insert("malgun".into(), Arc::new(FontData::from_owned(bytes)));
         fallback.push("malgun".to_string());
+    }
+    // Symbols the UI uses (✓ ⬡ ▸ …) that Segoe UI itself lacks.
+    if let Some(bytes) = system_font("seguisym.ttf") {
+        fonts.font_data.insert("symbols".into(), Arc::new(FontData::from_owned(bytes)));
+        fallback.push("symbols".to_string());
     }
     if let Some(list) = fonts.families.get_mut(&FontFamily::Proportional) {
         for (i, name) in primary.iter().enumerate() {
