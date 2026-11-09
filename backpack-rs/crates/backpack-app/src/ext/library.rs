@@ -1,4 +1,5 @@
-//! Library: the BACKPACK folder tree. Picking a folder opens it in the Explorer.
+//! Library: the BACKPACK folder tree. Picking a folder opens it in every
+//! Explorer wired to this instance (its `address` output).
 
 use backpack_core::folder_model;
 use egui::{RichText, Ui};
@@ -16,11 +17,11 @@ pub struct Library {
 }
 
 impl Extension for Library {
-    fn id(&self) -> &'static str {
+    fn kind(&self) -> &'static str {
         "library"
     }
 
-    fn title(&self, _host: &Host) -> String {
+    fn title(&self, _host: &Host, _me: &str) -> String {
         "Library".into()
     }
 
@@ -28,7 +29,7 @@ impl Extension for Library {
         Slot::Left
     }
 
-    fn ui(&mut self, ui: &mut Ui, host: &mut Host) {
+    fn ui(&mut self, ui: &mut Ui, host: &mut Host, me: &str) {
         let Some(tree) = host.library.as_ref() else {
             ui.label(RichText::new("No library drive selected.").color(host.palette.weak));
             if ui.button("Settings…").clicked() {
@@ -36,8 +37,8 @@ impl Extension for Library {
             }
             return;
         };
-        let current = host.location.as_ref().filter(|l| l.source == Source::Library).map(|l| l.node.disk_path.clone());
-        let action = folder_tree(ui, tree, current.as_deref(), "library", true);
+        let current = host.source_selection(me).map(|p| p.to_path_buf());
+        let action = folder_tree(ui, tree, current.as_deref(), me, true);
         if let Some(path) = action.reveal {
             util::open_path(&path);
         }
@@ -46,7 +47,7 @@ impl Extension for Library {
             self.error = None;
         }
         if let Some(node) = action.opened {
-            host.open_location(node, Source::Library);
+            host.select_source(me, node, Source::Library);
         }
 
         if let Some((cat, name)) = &mut self.new_folder {

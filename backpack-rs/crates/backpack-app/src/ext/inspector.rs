@@ -104,6 +104,16 @@ pub struct Inspector {
     /// Resolution variants of the inspected material (smallest first).
     resolutions: Vec<String>,
     res_index: usize,
+    /// The Explorer wired into this Inspector (`select` port).
+    exp: Option<String>,
+}
+
+fn selection<'a>(host: &'a Host, exp: &Option<String>) -> &'a [PathBuf] {
+    exp.as_deref().and_then(|e| host.pane(e)).map(|p| p.selection()).unwrap_or(&[])
+}
+
+fn item<'a>(host: &'a Host, exp: &Option<String>, path: &Path) -> Option<Item<'a>> {
+    host.pane(exp.as_deref()?)?.item(path)
 }
 
 enum TagAction {
@@ -113,7 +123,7 @@ enum TagAction {
 
 impl Inspector {
     fn load(&mut self, host: &Host) {
-        let key = host.selection().first().cloned();
+        let key = selection(host, &self.exp).first().cloned();
         if key != self.key {
             self.new_tag.clear();
             self.message = None;
@@ -124,7 +134,7 @@ impl Inspector {
         let Some(key) = key else { return };
         let file_size = |p: &PathBuf| fs::metadata(p).map(|m| m.len()).unwrap_or(0);
         let dims = |p: &PathBuf| preview::is_previewable_image(p).then(|| image::image_dimensions(p).ok()).flatten();
-        match host.item(&key) {
+        match item(host, &self.exp, &key) {
             Some(Item::Material(m)) => {
                 self.notes = m.meta.notes.clone();
                 self.surface = m.meta.surface_type.clone();
@@ -153,8 +163,8 @@ impl Inspector {
         }
     }
 
-    fn summary(host: &Host, key: &Path) -> Option<Summary> {
-        Some(match host.item(key)? {
+    fn summary(host: &Host, exp: &Option<String>, key: &Path) -> Option<Summary> {
+        Some(match item(host, exp, key)? {
             Item::Material(m) => Summary {
                 is_material: true,
                 name: m.name.clone(),
@@ -336,8 +346,10 @@ impl Inspector {
                 for (label, filename, path) in &s.maps {
                     ui.horizontal(|ui| {
                         ui.add_sized([90.0, 16.0], egui::Label::new(RichText::new(label).color(pal.weak)).truncate());
-                        if ui.add(egui::Label::new(filename.as_str()).truncate().sense(Sense::click())).clicked() {
-                            host.set_selection(vec![path.clone()]);
+                        if ui.add(egui::Label::new(filename.as_str()).truncate().sense(Sense::click())).clicked()
+                            && let Some(e) = &self.exp
+                        {
+                            host.set_selection(e, vec![path.clone()]);
                         }
                     });
                 }
@@ -450,8 +462,7 @@ impl Inspector {
                     .desired_width(f32::INFINITY),
             );
             if r.lost_focus()
-                && host
-                    .item(&s.path)
+                && item(host, &self.exp, &s.path)
                     .is_some_and(|i| matches!(i, Item::Material(m) if m.meta.surface_type != self.surface))
             {
                 let v = self.surface.clone();
@@ -462,7 +473,7 @@ impl Inspector {
         ui.add_space(4.0);
         ui.label(RichText::new("Notes").strong());
         let r = ui.add(egui::TextEdit::multiline(&mut self.notes).desired_rows(3).desired_width(f32::INFINITY));
-        let saved_notes = match host.item(&s.path) {
+        let saved_notes = match item(host, &self.exp, &s.path) {
             Some(Item::Material(m)) => m.meta.notes.clone(),
             Some(Item::Asset(a)) => a.meta.notes.clone(),
             None => String::new(),
@@ -479,7 +490,7 @@ impl Inspector {
 
     fn multi(&mut self, ui: &mut Ui, host: &mut Host) {
         let pal = host.palette;
-        let paths = host.selection().to_vec();
+        let paths = selection(host, &self.exp).to_vec();
         ui.label(RichText::new(format!("{} items selected", paths.len())).heading());
         ui.add_space(6.0);
         ui.label(RichText::new("Add tags to all").strong());
@@ -503,7 +514,7 @@ impl Inspector {
         if let Some(change) = apply {
             let mut errors = 0;
             for p in &paths {
-                let Some(s) = Self::summary(host, p) else { continue };
+                let Some(s) = Self::summary(host, &self.exp, p) else { continue };
                 self.commit(
                     host,
                     &s,
@@ -531,11 +542,11 @@ impl Inspector {
 }
 
 impl Extension for Inspector {
-    fn id(&self) -> &'static str {
+    fn kind(&self) -> &'static str {
         "inspector"
     }
 
-    fn title(&self, _host: &Host) -> String {
+    fn title(&self, _host: &Host, _me: &str) -> String {
         "Inspector".into()
     }
 
@@ -543,23 +554,35 @@ impl Extension for Inspector {
         Slot::Right
     }
 
-    fn on_event(&mut self, event: &Event, host: &mut Host) {
-        if matches!(
-            event,
-            Event::SelectionChanged | Event::ScanFinished | Event::MetadataEdited(_) | Event::TagsChanged
-        ) {
+    fn on_event(&mut self, event: &Event, host: &mut Host, me: &str) {
+        self.exp = host.explorer_for(me).map(str::to_string);
+        let mine = |e: &String| self.exp.as_ref() == Some(e);
+        let reload = match event {
+            Event::SelectionChanged(e) | Event::ScanFinished(e) => mine(e),
+            Event::MetadataEdited(_) | Event::TagsChanged | Event::WiringChanged => true,
+            _ => false,
+        };
+        if reload {
             self.load(host);
         }
     }
 
-    fn ui(&mut self, ui: &mut Ui, host: &mut Host) {
-        match host.selection().len() {
+    fn ui(&mut self, ui: &mut Ui, host: &mut Host, me: &str) {
+        self.exp = host.explorer_for(me).map(str::to_string);
+        if self.exp.is_none() {
+            ui.label(
+                RichText::new("Not wired to an Explorer — press Tab and connect an Explorer to this Inspector.")
+                    .color(host.palette.weak),
+            );
+            return;
+        }
+        match selection(host, &self.exp).len() {
             0 => {
                 ui.label(RichText::new("Select an item in the Explorer.").color(host.palette.weak));
             }
             1 => {
-                let key = host.selection()[0].clone();
-                match Self::summary(host, &key) {
+                let key = selection(host, &self.exp)[0].clone();
+                match Self::summary(host, &self.exp, &key) {
                     Some(s) => self.single(ui, host, s),
                     None => {
                         ui.label(

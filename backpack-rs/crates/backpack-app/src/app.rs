@@ -1,48 +1,109 @@
-//! The app shell: menu, status bar, the dock (Explorer + extension tabs),
-//! the Settings window and the per-frame event dispatch.
+//! The app shell: menu, status bar, the dock of panel instances (the first
+//! Explorer at its centre), the wiring overlay (Tab), the Settings window,
+//! the startup screen and the per-frame event dispatch.
 
 use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 use backpack_core::settings::AppSettings;
-use egui::{Color32, RichText, Ui};
-use egui_dock::{DockArea, DockState, NodeIndex, SurfaceIndex, TabViewer};
+use egui::{Color32, Rect, RichText, Ui};
+use egui_dock::tab_viewer::OnCloseResponse;
+use egui_dock::{DockArea, DockState, NodeIndex, NodePath, SurfaceIndex, TabViewer};
 use serde::{Deserialize, Serialize};
 
 use crate::event::Event;
-use crate::explorer::Explorer;
-use crate::extension::{self, Extension, Slot};
-use crate::host::Host;
+use crate::extension::{self, Extension, KINDS, Slot};
+use crate::host::{Host, PRIMARY};
 use crate::logging;
+use crate::node_overlay::NodeOverlay;
 use crate::quick_open::QuickOpen;
 use crate::settings_ui::{Outcome, SettingsWindow};
+use crate::splash::Splash;
 use crate::theme::{self, Palette};
+use crate::wiring::{self, Edge};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Tab {
+    /// The first Explorer — the dock's centre, not closeable.
     Explorer,
+    /// Any other panel instance, by key (`"inspector"`, `"explorer#2"`, …).
     Extension(String),
 }
 
+impl Tab {
+    fn key(&self) -> &str {
+        match self {
+            Tab::Explorer => PRIMARY,
+            Tab::Extension(k) => k,
+        }
+    }
+
+    fn of(key: &str) -> Tab {
+        if key == PRIMARY { Tab::Explorer } else { Tab::Extension(key.to_string()) }
+    }
+}
+
 const DOCK_KEY: &str = "dock_layout_v1";
-/// Extension ids present when the layout was last saved — anything newer is
+/// Panel kinds present when the layout was last saved — anything newer is
 /// added at its default slot; panels the user closed stay closed.
 const KNOWN_KEY: &str = "known_extensions_v1";
+/// Every panel instance (duplicates are recreated before the layout loads).
+const PANELS_KEY: &str = "panel_instances_v1";
+/// The wiring between instances.
+const WIRING_KEY: &str = "panel_wiring_v1";
+
+struct Panel {
+    key: String,
+    ext: Box<dyn Extension>,
+}
+
+/// Startup steps, one per frame so the loading screen can describe each
+/// (the phases of Python's `app._run` / `init_drive`).
+#[derive(Clone, Copy)]
+enum Stage {
+    Begin,
+    Panels,
+    Library,
+    Tags,
+    Tree,
+    Project,
+    LastFolder,
+    Scan(Instant),
+    Done,
+}
 
 pub struct BackpackApp {
     host: Host,
-    explorer: Explorer,
-    extensions: Vec<Box<dyn Extension>>,
+    panels: Vec<Panel>,
     dock: DockState<Tab>,
     settings_window: Option<SettingsWindow>,
     window_size: Option<egui::Vec2>,
     quick_open: QuickOpen,
+    overlay: NodeOverlay,
+    /// Visible tab headers this frame — the overlay's nodes.
+    tab_rects: Vec<(String, Rect)>,
+    dock_rect: Rect,
+    splash: Option<Splash>,
+    stage: Stage,
 }
 
-fn default_layout(exts: &[Box<dyn Extension>]) -> DockState<Tab> {
+fn slot_of(panels: &[Panel], key: &str) -> Slot {
+    let kind = wiring::kind_of(key);
+    panels.iter().find(|p| wiring::kind_of(&p.key) == kind).map(|p| p.ext.default_slot()).unwrap_or(Slot::Right)
+}
+
+/// First instances at their default slots around the Explorer.
+fn default_layout(panels: &[Panel]) -> DockState<Tab> {
     let tabs = |slot: Slot| -> Vec<Tab> {
-        exts.iter().filter(|e| e.default_slot() == slot).map(|e| Tab::Extension(e.id().into())).collect()
+        panels
+            .iter()
+            .filter(|p| !p.key.contains('#') && p.key != PRIMARY && p.ext.default_slot() == slot)
+            .map(|p| Tab::of(&p.key))
+            .collect()
     };
-    let mut dock = DockState::new(vec![Tab::Explorer]);
+    let mut center_tabs = vec![Tab::Explorer];
+    center_tabs.extend(tabs(Slot::Center));
+    let mut dock = DockState::new(center_tabs);
     let surface = dock.main_surface_mut();
     let mut center = NodeIndex::root();
     let (left, left_bottom) = (tabs(Slot::Left), tabs(Slot::LeftBottom));
@@ -71,35 +132,41 @@ fn default_layout(exts: &[Box<dyn Extension>]) -> DockState<Tab> {
     dock
 }
 
-/// Put an extension's tab where its default slot is in an existing layout:
-/// beside a tab sharing the slot, else under its natural neighbour, else in
-/// a new column.
-fn place_tab(dock: &mut DockState<Tab>, exts: &[Box<dyn Extension>], id: &str) {
-    let tab = Tab::Extension(id.to_string());
-    let Some(slot) = exts.iter().find(|e| e.id() == id).map(|e| e.default_slot()) else { return };
-    let find_slot = |dock: &DockState<Tab>, s: Slot| {
-        exts.iter()
-            .filter(|e| e.default_slot() == s && e.id() != id)
-            .find_map(|e| dock.find_tab(&Tab::Extension(e.id().into())))
-    };
-    if let Some(path) = find_slot(dock, slot) {
-        let node = &mut dock[path.node_path()];
-        match node.get_leaf_mut() {
-            // append_tab focuses the new tab; keep the one the user had in front.
-            Some(leaf) => {
-                let active = leaf.active;
-                leaf.append_tab(tab);
-                leaf.active = active;
-            }
-            None => node.append_tab(tab),
+/// Put an instance's tab into an existing layout: beside another instance
+/// of its kind, else beside a panel sharing its slot, else under its natural
+/// neighbour, else in a new column. `focus` brings it to the front.
+fn place_tab(dock: &mut DockState<Tab>, panels: &[Panel], key: &str, focus: bool) {
+    let tab = Tab::of(key);
+    let kind = wiring::kind_of(key);
+    let slot = slot_of(panels, key);
+    let beside = dock.find_tab_from(|t| t.key() != key && wiring::kind_of(t.key()) == kind).or_else(|| {
+        panels
+            .iter()
+            .filter(|p| p.key != key && p.ext.default_slot() == slot)
+            .find_map(|p| dock.find_tab(&Tab::of(&p.key)))
+    });
+    if let Some(path) = beside
+        && let Ok(leaf) = dock.leaf_mut(path.node_path())
+    {
+        // append_tab focuses the new tab; keep the one the user had in front.
+        let active = leaf.active;
+        leaf.append_tab(tab);
+        if !focus {
+            leaf.active = active;
         }
         return;
     }
+    let find_slot = |dock: &DockState<Tab>, s: Slot| {
+        panels
+            .iter()
+            .filter(|p| p.key != key && p.ext.default_slot() == s)
+            .find_map(|p| dock.find_tab(&Tab::of(&p.key)))
+    };
     let anchor = match slot {
         Slot::RightBottom => find_slot(dock, Slot::Right),
         Slot::LeftBottom => find_slot(dock, Slot::Left),
         Slot::Bottom => dock.find_tab(&Tab::Explorer),
-        Slot::Left | Slot::Right => None,
+        Slot::Left | Slot::Right | Slot::Center => None,
     }
     .filter(|p| p.surface == SurfaceIndex::main());
     let surface = dock.main_surface_mut();
@@ -119,14 +186,14 @@ fn place_tab(dock: &mut DockState<Tab>, exts: &[Box<dyn Extension>], id: &str) {
     }
 }
 
-/// A restored layout is used only if it still matches the registry.
-fn layout_is_valid(dock: &DockState<Tab>, exts: &[Box<dyn Extension>]) -> bool {
+/// A restored layout is used only if every tab is a live instance.
+fn layout_is_valid(dock: &DockState<Tab>, panels: &[Panel]) -> bool {
     let mut has_explorer = false;
     for (_, tab) in dock.iter_all_tabs() {
         match tab {
             Tab::Explorer => has_explorer = true,
-            Tab::Extension(id) => {
-                if !exts.iter().any(|e| e.id() == id) {
+            Tab::Extension(key) => {
+                if !panels.iter().any(|p| p.key == *key) {
                     return false;
                 }
             }
@@ -135,54 +202,77 @@ fn layout_is_valid(dock: &DockState<Tab>, exts: &[Box<dyn Extension>]) -> bool {
     has_explorer
 }
 
+/// "Collection (3)" + instance 2 → "Collection 2 (3)".
+fn numbered(title: String, key: &str) -> String {
+    let n = wiring::instance_no(key);
+    if n < 2 {
+        return title;
+    }
+    match title.find(" (") {
+        Some(i) => format!("{} {n}{}", &title[..i], &title[i..]),
+        None => format!("{title} {n}"),
+    }
+}
+
 struct Viewer<'a> {
     host: &'a mut Host,
-    explorer: &'a mut Explorer,
-    extensions: &'a mut [Box<dyn Extension>],
+    panels: &'a mut [Panel],
+    tab_rects: &'a mut Vec<(String, Rect)>,
+    closed: &'a mut Vec<String>,
+    added: &'a mut Vec<(NodePath, &'static str)>,
 }
 
 impl TabViewer for Viewer<'_> {
     type Tab = Tab;
 
     fn id(&mut self, tab: &mut Tab) -> egui::Id {
-        egui::Id::new(("dock-tab", &*tab))
+        egui::Id::new(("dock-tab", tab.key()))
     }
 
     fn title(&mut self, tab: &mut Tab) -> egui::WidgetText {
-        match tab {
-            Tab::Explorer => "Explorer".into(),
-            Tab::Extension(id) => {
-                let host = &*self.host;
-                self.extensions
-                    .iter()
-                    .find(|e| e.id() == id)
-                    .map(|e| e.title(host))
-                    .unwrap_or_else(|| id.clone())
-                    .into()
-            }
-        }
+        let key = tab.key();
+        let host = &*self.host;
+        let title = self.panels.iter().find(|p| p.key == key).map(|p| p.ext.title(host, key));
+        numbered(title.unwrap_or_else(|| key.to_string()), key).into()
     }
 
     fn ui(&mut self, ui: &mut Ui, tab: &mut Tab) {
-        match tab {
-            Tab::Explorer => self.explorer.ui(ui, self.host),
-            Tab::Extension(id) => {
-                if let Some(ext) = self.extensions.iter_mut().find(|e| e.id() == id) {
-                    ext.ui(ui, self.host);
-                }
-            }
+        let key = tab.key().to_string();
+        if let Some(p) = self.panels.iter_mut().find(|p| p.key == key) {
+            p.ext.ui(ui, self.host, &key);
         }
+    }
+
+    fn on_tab_button(&mut self, tab: &mut Tab, response: &egui::Response) {
+        self.tab_rects.push((tab.key().to_string(), response.rect));
     }
 
     fn is_closeable(&self, tab: &Tab) -> bool {
         !matches!(tab, Tab::Explorer)
     }
 
-    fn scroll_bars(&self, tab: &Tab) -> [bool; 2] {
-        match tab {
-            Tab::Explorer => [false, false],
-            Tab::Extension(_) => [false, true],
+    fn on_close(&mut self, tab: &mut Tab) -> OnCloseResponse {
+        // Duplicates are discarded; first instances keep their state and
+        // come back from the View menu.
+        if tab.key().contains('#') {
+            self.closed.push(tab.key().to_string());
         }
+        OnCloseResponse::Close
+    }
+
+    fn add_popup(&mut self, ui: &mut Ui, path: NodePath) {
+        ui.set_min_width(140.0);
+        ui.label(RichText::new("Add panel here").small().weak());
+        for kind in KINDS {
+            if ui.button(extension::kind_title(kind)).clicked() {
+                self.added.push((path, kind));
+                ui.close();
+            }
+        }
+    }
+
+    fn scroll_bars(&self, tab: &Tab) -> [bool; 2] {
+        if wiring::kind_of(tab.key()) == "explorer" { [false, false] } else { [false, true] }
     }
 }
 
@@ -192,74 +282,191 @@ impl BackpackApp {
         theme::install_fonts(&cc.egui_ctx, &settings.font_family, settings.font_size);
         let host = Host::new(&cc.egui_ctx, settings);
         host.palette.apply(&cc.egui_ctx);
-        let extensions = extension::builtin();
-        // "Keep panels after close" off → the default layout every launch.
-        let restored = cc
-            .storage
-            .filter(|_| host.settings.keep_panels)
+        let mut splash = Splash::new(&cc.egui_ctx);
+        splash.set_status("Preparing workspace…", 0.15);
+        Self {
+            host,
+            panels: Vec::new(),
+            dock: DockState::new(Vec::new()),
+            settings_window: None,
+            window_size: None,
+            quick_open: QuickOpen::default(),
+            overlay: NodeOverlay::default(),
+            tab_rects: Vec::new(),
+            dock_rect: Rect::NOTHING,
+            splash: Some(splash),
+            stage: Stage::Begin,
+        }
+    }
+
+    // ── Startup ─────────────────────────────────────────────────────────────
+
+    /// One startup step per frame; the step's work runs while the previous
+    /// frame (showing its description) is on screen.
+    fn startup(&mut self, storage: Option<&dyn eframe::Storage>) {
+        match self.stage {
+            Stage::Begin => self.next(Stage::Panels, "Building panels…", 0.40),
+            Stage::Panels => {
+                self.build_panels(storage);
+                self.next(Stage::Library, "Loading asset library…", 0.55);
+            }
+            Stage::Library => {
+                if self.host.begin_library() {
+                    self.next(Stage::Tags, "Loading tag library…", 0.65);
+                } else {
+                    self.finish_startup();
+                    self.open_settings();
+                }
+            }
+            Stage::Tags => {
+                self.host.load_tags();
+                self.next(Stage::Tree, "Building folder tree…", 0.75);
+            }
+            Stage::Tree => {
+                self.host.build_tree();
+                if self.host.has_project_to_restore() {
+                    self.next(Stage::Project, "Restoring project…", 0.85);
+                } else {
+                    self.next(Stage::LastFolder, "Opening last folder…", 0.85);
+                }
+            }
+            Stage::Project => {
+                self.host.restore_project();
+                self.next(Stage::LastFolder, "Opening last folder…", 0.93);
+            }
+            Stage::LastFolder => {
+                self.host.open_last_folder();
+                self.stage = Stage::Scan(Instant::now());
+            }
+            Stage::Scan(started) => {
+                if !self.host.any_scanning() || started.elapsed() > Duration::from_secs(3) {
+                    self.finish_startup();
+                }
+            }
+            Stage::Done => {}
+        }
+    }
+
+    fn next(&mut self, stage: Stage, text: &str, progress: f32) {
+        self.stage = stage;
+        if let Some(s) = &mut self.splash {
+            s.set_status(text, progress);
+        }
+    }
+
+    fn finish_startup(&mut self) {
+        self.stage = Stage::Done;
+        if let Some(s) = &mut self.splash {
+            s.finish();
+        }
+    }
+
+    /// First instances of every kind, last session's duplicates, the saved
+    /// layout and wiring ("Keep panels after close" off → defaults).
+    fn build_panels(&mut self, storage: Option<&dyn eframe::Storage>) {
+        let storage = storage.filter(|_| self.host.settings.keep_panels);
+        for kind in KINDS {
+            self.add_panel(kind.to_string());
+        }
+        let saved: Vec<String> = storage.and_then(|s| eframe::get_value(s, PANELS_KEY)).unwrap_or_default();
+        for key in saved.into_iter().filter(|k| k.contains('#') && KINDS.contains(&wiring::kind_of(k))) {
+            self.add_panel(key);
+        }
+        let restored = storage
             .and_then(|s| eframe::get_value::<DockState<Tab>>(s, DOCK_KEY))
-            .filter(|d| layout_is_valid(d, &extensions));
-        let dock = match restored {
+            .filter(|d| layout_is_valid(d, &self.panels));
+        self.dock = match restored {
             Some(mut dock) => {
                 // Layouts saved before the known-list existed: everything in them is known.
-                let known: Vec<String> =
-                    cc.storage.and_then(|s| eframe::get_value(s, KNOWN_KEY)).unwrap_or_else(|| {
-                        dock.iter_all_tabs()
-                            .filter_map(|(_, t)| match t {
-                                Tab::Extension(id) => Some(id.clone()),
-                                Tab::Explorer => None,
-                            })
-                            .collect()
-                    });
-                for ext in &extensions {
-                    let id = ext.id();
-                    if !known.iter().any(|k| k == id) && dock.find_tab(&Tab::Extension(id.into())).is_none() {
-                        place_tab(&mut dock, &extensions, id);
+                let known: Vec<String> = storage.and_then(|s| eframe::get_value(s, KNOWN_KEY)).unwrap_or_else(|| {
+                    dock.iter_all_tabs().map(|(_, t)| wiring::kind_of(t.key()).to_string()).collect()
+                });
+                for kind in KINDS {
+                    if !known.iter().any(|k| k == kind) && dock.find_tab(&Tab::of(kind)).is_none() {
+                        place_tab(&mut dock, &self.panels, kind, false);
                     }
                 }
                 dock
             }
-            None => default_layout(&extensions),
+            None => default_layout(&self.panels),
         };
-        let explorer = Explorer::new(&host);
-        let mut app = Self {
-            host,
-            explorer,
-            extensions,
-            dock,
-            settings_window: None,
-            window_size: None,
-            quick_open: QuickOpen::default(),
-        };
-        app.host.init_library();
-        if app.host.root.is_none() {
-            app.open_settings();
+        // Instances without a tab (e.g. a stale saved list) are dropped.
+        let in_dock: Vec<String> = self.dock.iter_all_tabs().map(|(_, t)| t.key().to_string()).collect();
+        let orphans: Vec<String> = self
+            .panels
+            .iter()
+            .filter(|p| p.key.contains('#') && !in_dock.contains(&p.key))
+            .map(|p| p.key.clone())
+            .collect();
+        for key in orphans {
+            self.remove_panel(&key);
         }
-        app
+        if let Some(edges) = storage.and_then(|s| eframe::get_value::<Vec<Edge>>(s, WIRING_KEY)) {
+            self.host.set_edges(edges);
+        }
+    }
+
+    // ── Panel instances ─────────────────────────────────────────────────────
+
+    fn add_panel(&mut self, key: String) {
+        if self.panels.iter().any(|p| p.key == key) {
+            return;
+        }
+        let Some(ext) = extension::create(wiring::kind_of(&key), &self.host) else { return };
+        self.host.register_panel(&key);
+        self.panels.push(Panel { key, ext });
+    }
+
+    fn remove_panel(&mut self, key: &str) {
+        self.panels.retain(|p| p.key != key);
+        self.host.unregister_panel(key);
+    }
+
+    /// A new, unwired instance of `kind` (Python's per-kind `#n` names).
+    fn new_instance(&mut self, kind: &str) -> String {
+        let key = (2..)
+            .map(|n| format!("{kind}#{n}"))
+            .find(|k| !self.panels.iter().any(|p| p.key == *k))
+            .expect("a free instance number");
+        self.add_panel(key.clone());
+        key
     }
 
     fn open_settings(&mut self) {
         self.settings_window = Some(SettingsWindow::new(&self.host.settings));
     }
 
-    fn focus_extension(&mut self, id: &str) {
-        let tab = Tab::Extension(id.to_string());
+    /// Bring a kind's first instance to the front, re-opening its tab.
+    fn focus_kind(&mut self, kind: &str) {
+        let tab = Tab::of(kind);
         if self.dock.find_tab(&tab).is_none() {
-            place_tab(&mut self.dock, &self.extensions, id);
+            place_tab(&mut self.dock, &self.panels, kind, true);
         }
         if let Some(path) = self.dock.find_tab(&tab) {
             let _ = self.dock.set_active_tab(path);
         }
     }
 
-    fn close_extension(&mut self, id: &str) {
-        if let Some(path) = self.dock.find_tab(&Tab::Extension(id.to_string())) {
+    fn close_tab(&mut self, key: &str) {
+        if let Some(path) = self.dock.find_tab(&Tab::of(key)) {
             self.dock.remove_tab(path);
+        }
+        if key.contains('#') {
+            self.remove_panel(key);
         }
     }
 
-    /// Deliver queued events to the Explorer and every extension (events
-    /// emitted while handling are delivered in the next round).
+    /// Default layout; duplicates are discarded.
+    fn reset_layout(&mut self) {
+        let dups: Vec<String> = self.panels.iter().filter(|p| p.key.contains('#')).map(|p| p.key.clone()).collect();
+        for key in dups {
+            self.remove_panel(&key);
+        }
+        self.dock = default_layout(&self.panels);
+    }
+
+    /// Deliver queued events to every panel instance (events emitted while
+    /// handling are delivered in the next round).
     fn dispatch(&mut self) {
         for _ in 0..8 {
             let events = self.host.take_events();
@@ -267,16 +474,17 @@ impl BackpackApp {
                 break;
             }
             for e in &events {
-                if let Event::FocusExtension(id) = e {
-                    self.focus_extension(id);
+                if let Event::FocusExtension(kind) = e {
+                    self.focus_kind(kind);
                 }
-                self.explorer.on_event(e, &mut self.host);
-                for ext in self.extensions.iter_mut() {
-                    ext.on_event(e, &mut self.host);
+                for p in self.panels.iter_mut() {
+                    p.ext.on_event(e, &mut self.host, &p.key);
                 }
             }
         }
     }
+
+    // ── Chrome ──────────────────────────────────────────────────────────────
 
     fn menu_bar(&mut self, ui: &mut Ui) {
         egui::MenuBar::new().ui(ui, |ui| {
@@ -308,8 +516,8 @@ impl BackpackApp {
                     self.host.start_refresh();
                     ui.close();
                 }
-                if ui.button("Rescan folder    F5").clicked() {
-                    self.host.rescan();
+                if ui.button("Rescan folders    F5").clicked() {
+                    self.host.rescan_all();
                     ui.close();
                 }
                 ui.separator();
@@ -322,23 +530,34 @@ impl BackpackApp {
                     self.quick_open.toggle(&self.host);
                     ui.close();
                 }
+                if ui.button("Panel wiring…    Tab").clicked() {
+                    self.overlay.toggle();
+                    ui.close();
+                }
                 ui.separator();
-                let entries: Vec<(&'static str, String)> =
-                    self.extensions.iter().map(|e| (e.id(), e.title(&self.host))).collect();
-                for (id, title) in entries {
-                    let open = self.dock.find_tab(&Tab::Extension(id.into())).is_some();
-                    if ui.selectable_label(open, title).clicked() {
+                for kind in KINDS.iter().filter(|k| **k != PRIMARY) {
+                    let open = self.dock.find_tab(&Tab::of(kind)).is_some();
+                    if ui.selectable_label(open, extension::kind_title(kind)).clicked() {
                         if open {
-                            self.close_extension(id);
+                            self.close_tab(kind);
                         } else {
-                            self.focus_extension(id);
+                            self.focus_kind(kind);
                         }
                         ui.close();
                     }
                 }
                 ui.separator();
+                ui.menu_button("New panel", |ui| {
+                    for kind in KINDS {
+                        if ui.button(extension::kind_title(kind)).clicked() {
+                            let key = self.new_instance(kind);
+                            place_tab(&mut self.dock, &self.panels, &key, true);
+                            ui.close();
+                        }
+                    }
+                });
                 if ui.button("Reset layout").clicked() {
-                    self.dock = default_layout(&self.extensions);
+                    self.reset_layout();
                     ui.close();
                 }
             });
@@ -423,53 +642,124 @@ impl BackpackApp {
             self.host.palette.accent,
         );
     }
-}
 
-impl eframe::App for BackpackApp {
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
-        self.host.begin_frame();
-        if let Some(r) = ctx.input(|i| i.viewport().inner_rect) {
-            self.window_size = Some(r.size());
-        }
-        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
-        if !dropped.is_empty() {
-            self.host.emit(Event::ImportRequested(dropped));
-        }
-        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K)) {
-            self.quick_open.toggle(&self.host);
-        }
-
-        egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
-        egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+    fn dock_area(&mut self, ui: &mut Ui) {
         egui::CentralPanel::no_frame().show(ui, |ui| {
+            self.dock_rect = ui.max_rect();
             let mut style = egui_dock::Style::from_egui(ui.style());
             style.tab.tab_body.inner_margin = egui::Margin::same(8);
-            let mut viewer =
-                Viewer { host: &mut self.host, explorer: &mut self.explorer, extensions: &mut self.extensions };
+            let (mut closed, mut added) = (Vec::new(), Vec::new());
+            self.tab_rects.clear();
+            let mut viewer = Viewer {
+                host: &mut self.host,
+                panels: &mut self.panels,
+                tab_rects: &mut self.tab_rects,
+                closed: &mut closed,
+                added: &mut added,
+            };
             DockArea::new(&mut self.dock)
                 .style(style)
                 .show_leaf_collapse_buttons(false)
                 .show_leaf_close_all_buttons(false)
+                .show_add_buttons(true)
+                .show_add_popup(true)
                 .show_inside(ui, &mut viewer);
+            for key in closed {
+                self.remove_panel(&key);
+            }
+            for (path, kind) in added {
+                let key = self.new_instance(kind);
+                match self.dock.leaf_mut(path) {
+                    Ok(leaf) => leaf.append_tab(Tab::of(&key)),
+                    Err(_) => place_tab(&mut self.dock, &self.panels, &key, true),
+                }
+            }
         });
+    }
+}
 
-        self.quick_open.show(&ctx, &mut self.host);
-        self.drop_overlay(&ctx);
-        self.settings_window(&ctx);
-        if self.host.request_settings {
-            self.host.request_settings = false;
-            self.open_settings();
+impl eframe::App for BackpackApp {
+    /// Tab (outside text fields) toggles the wiring overlay; it is taken out
+    /// of the input before egui uses it to move keyboard focus.
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        let blocked = ctx.text_edit_focused()
+            || self.splash.is_some()
+            || self.settings_window.is_some()
+            || self.quick_open.is_open();
+        if blocked {
+            return;
         }
-        self.dispatch();
+        let mut toggle = false;
+        raw_input.events.retain(|e| match e {
+            egui::Event::Key { key: egui::Key::Tab, pressed, repeat, modifiers, .. } if modifiers.is_none() => {
+                toggle |= *pressed && !*repeat;
+                false
+            }
+            _ => true,
+        });
+        if toggle {
+            self.overlay.toggle();
+        }
+    }
+
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        if self.splash.is_some() {
+            self.startup(frame.storage());
+            ctx.request_repaint();
+        }
+        self.host.begin_frame();
+        if let Some(r) = ctx.input(|i| i.viewport().inner_rect) {
+            self.window_size = Some(r.size());
+        }
+        if !self.panels.is_empty() {
+            let dropped: Vec<PathBuf> =
+                ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
+            if !dropped.is_empty() {
+                self.host.emit(Event::ImportRequested(dropped));
+            }
+            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K)) {
+                self.quick_open.toggle(&self.host);
+            }
+            if self.overlay.is_open() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                self.overlay.close();
+            }
+
+            egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
+            egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+            self.dock_area(ui);
+
+            let pal = self.host.palette;
+            self.overlay.show(&ctx, &mut self.host, &self.tab_rects, self.dock_rect, &pal);
+            self.quick_open.show(&ctx, &mut self.host);
+            self.drop_overlay(&ctx);
+            self.settings_window(&ctx);
+            if self.host.request_settings {
+                self.host.request_settings = false;
+                self.open_settings();
+            }
+            self.dispatch();
+        }
+        if let Some(s) = &self.splash {
+            s.show(&ctx, &self.host.palette);
+            if s.is_done() {
+                self.splash = None;
+            }
+        }
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        eframe::set_value(storage, DOCK_KEY, &self.dock);
-        let known: Vec<&str> = self.extensions.iter().map(|e| e.id()).collect();
-        eframe::set_value(storage, KNOWN_KEY, &known);
+        if !self.panels.is_empty() {
+            eframe::set_value(storage, DOCK_KEY, &self.dock);
+            eframe::set_value(storage, KNOWN_KEY, &KINDS);
+            let keys: Vec<&str> = self.panels.iter().map(|p| p.key.as_str()).collect();
+            eframe::set_value(storage, PANELS_KEY, &keys);
+            eframe::set_value(storage, WIRING_KEY, &self.host.edges());
+            if let Some(card) = self.panels.iter().find(|p| p.key == PRIMARY).and_then(|p| p.ext.card_size()) {
+                self.host.settings.grid_card_size = card as i64;
+            }
+        }
         let s = &mut self.host.settings;
-        s.grid_card_size = self.explorer.card_size() as i64;
         if let Some(size) = self.window_size {
             s.window_width = size.x as i64;
             s.window_height = size.y as i64;

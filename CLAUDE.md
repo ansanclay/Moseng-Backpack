@@ -89,6 +89,6 @@ python tools/xcheck_downscale.py                     # Python vs Rust "copy as h
 ```
 
 - `crates/backpack-core` must stay data-compatible with `backpack/core`: same paths, sidecar bytes (`pyjson.rs` reproduces `json.dumps(indent=2)` + CRLF text mode), index schema, and scan results (`pyfs.rs` reproduces `pathlib`/`normcase` ordering). Any scanner change must keep both xcheck scripts at IDENTICAL, or be a deliberate, documented difference (README "Intentional differences").
-- `crates/backpack-app`: `Host` (shared state) + `Explorer` (center, non-closeable) + `Extension` trait panels registered in `extension::builtin()`; panels communicate only through `Host` and `Event`s.
+- `crates/backpack-app`: `Host` (shared state: one `Pane` per Explorer instance, wiring edges, filter states) + `Extension` trait panels (Explorer included) created by kind in `extension::create()`. Every kind can have several instances keyed `kind` / `kind#n`; data flows along wires (`wiring.rs` `LINKS`, edited in the Tab overlay `node_overlay.rs`), so a panel finds its Explorer with `host.explorer_for(me)` / `host.pane_for(me)`. Panels communicate only through `Host` and `Event`s (Explorer events carry the instance key).
 - Drawing never does disk I/O — thumbnails decode on worker threads (`thumbs.rs`).
 - `target/` is gitignored (several GB).

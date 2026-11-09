@@ -1,5 +1,7 @@
 //! Filter: tag chips (AND, with a virtual "Favorites" tag), resolution
-//! chips and a "complete PBR sets only" switch over the open folder.
+//! chips and a "complete PBR sets only" switch. Each instance has its own
+//! state and filters the Explorers it is wired into; its chips list what the
+//! (first) of those Explorers contains.
 
 use std::collections::HashMap;
 
@@ -11,6 +13,7 @@ use crate::event::Event;
 use crate::extension::{Extension, Slot};
 use crate::host::Host;
 use crate::widgets::chip;
+use crate::wiring::Port;
 
 #[derive(Default)]
 pub struct Filter {
@@ -62,13 +65,21 @@ fn tag_tooltip(ui: &mut Ui, host: &mut Host, tag: &str, count: usize) {
     ui.label(RichText::new(backpack_core::pyfs::file_name(&source)).small().color(host.palette.weak));
 }
 
+/// The Explorer whose content this Filter's chips describe.
+fn fed_explorer(host: &Host, me: &str) -> Option<String> {
+    host.targets_of(me, Port::Filter).into_iter().find(|e| host.pane(e).is_some())
+}
+
 impl Filter {
-    fn recompute(&mut self, host: &Host) {
+    fn recompute(&mut self, host: &Host, me: &str) {
         let mut tags: HashMap<&str, usize> = HashMap::new();
         let mut res: HashMap<String, usize> = HashMap::new();
         self.favorites = 0;
         self.incomplete = 0;
-        for m in &host.materials {
+        let empty = crate::host::Pane::default();
+        let exp = fed_explorer(host, me);
+        let pane = exp.as_deref().and_then(|e| host.pane(e)).unwrap_or(&empty);
+        for m in &pane.materials {
             for t in &m.meta.tags {
                 *tags.entry(t).or_default() += 1;
             }
@@ -81,7 +92,7 @@ impl Filter {
                 *res.entry(r).or_default() += 1;
             }
         }
-        for a in &host.assets {
+        for a in &pane.assets {
             for t in &a.meta.tags {
                 *tags.entry(t).or_default() += 1;
             }
@@ -109,12 +120,12 @@ fn toggle(list: &mut Vec<String>, value: &str) {
 }
 
 impl Extension for Filter {
-    fn id(&self) -> &'static str {
+    fn kind(&self) -> &'static str {
         "filter"
     }
 
-    fn title(&self, host: &Host) -> String {
-        let n = host.filter.tags.len() + host.filter.resolutions.len() + host.filter.complete_only as usize;
+    fn title(&self, host: &Host, me: &str) -> String {
+        let n = host.filter_state(me).map_or(0, |f| f.tags.len() + f.resolutions.len() + f.complete_only as usize);
         if n > 0 { format!("Filter ({n})") } else { "Filter".into() }
     }
 
@@ -122,37 +133,51 @@ impl Extension for Filter {
         Slot::LeftBottom
     }
 
-    fn on_event(&mut self, event: &Event, host: &mut Host) {
-        if matches!(event, Event::ScanFinished | Event::MetadataEdited(_) | Event::LibraryLoaded | Event::TagsChanged) {
-            self.recompute(host);
+    fn on_event(&mut self, event: &Event, host: &mut Host, me: &str) {
+        let refresh = match event {
+            Event::ScanFinished(e) => fed_explorer(host, me).as_ref() == Some(e),
+            Event::MetadataEdited(_) | Event::LibraryLoaded | Event::TagsChanged | Event::WiringChanged => true,
+            _ => false,
+        };
+        if refresh {
+            self.recompute(host, me);
         }
     }
 
-    fn ui(&mut self, ui: &mut Ui, host: &mut Host) {
+    fn ui(&mut self, ui: &mut Ui, host: &mut Host, me: &str) {
         let pal = host.palette;
+        let Some(mut state) = host.filter_state(me).cloned() else { return };
         let mut changed = false;
+        if fed_explorer(host, me).is_none() {
+            ui.label(
+                RichText::new("Not wired to an Explorer — press Tab and connect this Filter to one.")
+                    .small()
+                    .color(pal.weak),
+            );
+            ui.add_space(4.0);
+        }
         ui.horizontal(|ui| {
             ui.label(RichText::new("Tags").strong());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if !host.filter.is_empty() && ui.small_button("Clear all").clicked() {
-                    host.filter = Default::default();
+                if !state.is_empty() && ui.small_button("Clear all").clicked() {
+                    state = Default::default();
                     changed = true;
                 }
             });
         });
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(5.0, 5.0);
-            let active = host.filter.tags.iter().any(|t| t == FAVORITES_TAG);
+            let active = state.tags.iter().any(|t| t == FAVORITES_TAG);
             if chip(ui, &format!("★ Favorites  {}", self.favorites), pal.gold, active, pal.text).clicked() {
-                toggle(&mut host.filter.tags, FAVORITES_TAG);
+                toggle(&mut state.tags, FAVORITES_TAG);
                 changed = true;
             }
             for (tag, n) in &self.tags {
-                let active = host.filter.tags.contains(tag);
+                let active = state.tags.contains(tag);
                 let color = host.tag_color(tag);
                 let r = chip(ui, &format!("{tag}  {n}"), color, active, pal.text);
                 if r.clicked() {
-                    toggle(&mut host.filter.tags, tag);
+                    toggle(&mut state.tags, tag);
                     changed = true;
                 }
                 r.context_menu(|ui| {
@@ -164,11 +189,11 @@ impl Extension for Filter {
                 r.on_hover_ui(|ui| tag_tooltip(ui, host, tag, *n));
             }
             // Active tags not present in this folder stay removable.
-            for tag in host.filter.tags.clone() {
+            for tag in state.tags.clone() {
                 if tag != FAVORITES_TAG && !self.tags.iter().any(|(t, _)| *t == tag) {
                     let color = host.tag_color(&tag);
                     if chip(ui, &format!("{tag}  0"), color, true, pal.text).clicked() {
-                        toggle(&mut host.filter.tags, &tag);
+                        toggle(&mut state.tags, &tag);
                         changed = true;
                     }
                 }
@@ -183,9 +208,9 @@ impl Extension for Filter {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(5.0, 5.0);
             for (r, n) in &self.resolutions {
-                let active = host.filter.resolutions.contains(r);
+                let active = state.resolutions.contains(r);
                 if chip(ui, &format!("{r}  {n}"), pal.accent, active, pal.text).clicked() {
-                    toggle(&mut host.filter.resolutions, r);
+                    toggle(&mut state.resolutions, r);
                     changed = true;
                 }
             }
@@ -198,21 +223,24 @@ impl Extension for Filter {
         ui.label(RichText::new("PBR sets").strong());
         let label = format!("Complete sets only ({} incomplete)", self.incomplete);
         changed |= ui
-            .checkbox(&mut host.filter.complete_only, label)
+            .checkbox(&mut state.complete_only, label)
             .on_hover_text("Hide material folders missing albedo, normal or roughness")
             .changed();
 
         if changed {
-            host.apply_view();
+            if let Some(f) = host.filter_state_mut(me) {
+                *f = state;
+            }
+            host.apply_filter(me);
         }
 
         if let Some(tag) = self.confirm_delete.clone() {
-            let modal = egui::Modal::new(egui::Id::new("delete-tag")).show(ui.ctx(), |ui| {
+            let modal = egui::Modal::new(egui::Id::new(("delete-tag", me))).show(ui.ctx(), |ui| {
                 ui.set_width(380.0);
                 ui.label(RichText::new("Delete tag").strong());
                 ui.add_space(4.0);
                 ui.label(format!(
-                    "Remove “{tag}” from every item in the open folder and from the tag list?\n\nThis cannot be undone."
+                    "Remove “{tag}” from every item in the open folders and from the tag list?\n\nThis cannot be undone."
                 ));
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {

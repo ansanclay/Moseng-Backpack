@@ -96,11 +96,11 @@ impl Houdini {
 }
 
 impl Extension for Houdini {
-    fn id(&self) -> &'static str {
+    fn kind(&self) -> &'static str {
         "houdini"
     }
 
-    fn title(&self, _host: &Host) -> String {
+    fn title(&self, _host: &Host, _me: &str) -> String {
         "Houdini".into()
     }
 
@@ -108,7 +108,7 @@ impl Extension for Houdini {
         Slot::RightBottom
     }
 
-    fn ui(&mut self, ui: &mut Ui, host: &mut Host) {
+    fn ui(&mut self, ui: &mut Ui, host: &mut Host, me: &str) {
         if !self.poller {
             self.start_poller(ui.ctx());
         }
@@ -125,9 +125,12 @@ impl Extension for Houdini {
             });
         });
 
-        // What would be sent: a material, or a single texture.
-        let target = match host.selection() {
-            [one] => match host.item(one) {
+        // What would be sent: a material, or a single texture, selected in
+        // the Explorer wired into this panel.
+        let pane = host.pane_for(me);
+        let selected: &[std::path::PathBuf] = pane.map(|p| p.selection()).unwrap_or(&[]);
+        let target = match selected {
+            [one] => match pane.and_then(|p| p.item(one)) {
                 Some(Item::Material(m)) => Some((
                     SendKind::Material,
                     format!("{} · {}", m.name, util::plural(m.maps.len(), "map", "maps")),
@@ -157,7 +160,7 @@ impl Extension for Houdini {
             let r = ui.add_enabled(online && !busy, egui::Button::new(RichText::new(text).strong()));
             let r = if online { r } else { r.on_disabled_hover_text(OFFLINE_HELP) };
             if r.clicked() {
-                let payload = match host.item(&host.selection()[0]) {
+                let payload = match pane.and_then(|p| p.item(&selected[0])) {
                     Some(Item::Material(m)) => houdini::material_from_scan(m),
                     Some(Item::Asset(a)) => houdini::image_from_scan(a),
                     None => return,

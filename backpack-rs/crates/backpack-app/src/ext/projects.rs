@@ -15,11 +15,11 @@ pub struct Projects {
 }
 
 impl Extension for Projects {
-    fn id(&self) -> &'static str {
+    fn kind(&self) -> &'static str {
         "projects"
     }
 
-    fn title(&self, _host: &Host) -> String {
+    fn title(&self, _host: &Host, _me: &str) -> String {
         "Projects".into()
     }
 
@@ -27,13 +27,13 @@ impl Extension for Projects {
         Slot::Left
     }
 
-    fn on_event(&mut self, event: &Event, _host: &mut Host) {
+    fn on_event(&mut self, event: &Event, _host: &mut Host, _me: &str) {
         if *event == Event::ProjectChanged {
             self.error = None;
         }
     }
 
-    fn ui(&mut self, ui: &mut Ui, host: &mut Host) {
+    fn ui(&mut self, ui: &mut Ui, host: &mut Host, me: &str) {
         let weak = host.palette.weak;
         let Some(project_root) = host.project_root.clone() else {
             ui.label(RichText::new("No project open.").color(weak));
@@ -84,20 +84,15 @@ impl Extension for Projects {
             });
         });
         ui.label(RichText::new(project_root.display().to_string()).color(weak).small());
-        if ui.checkbox(&mut host.include_subfolders, "Include sub-folders").changed()
-            && host.location.as_ref().is_some_and(|l| l.source == Source::Project)
-        {
-            host.rescan();
-        }
         ui.separator();
         let Some(tree) = host.project.as_ref() else { return };
-        let current = host.location.as_ref().filter(|l| l.source == Source::Project).map(|l| l.node.disk_path.clone());
-        let action = folder_tree(ui, tree, current.as_deref(), "project", false);
+        let current = host.source_selection(me).map(|p| p.to_path_buf());
+        let action = folder_tree(ui, tree, current.as_deref(), me, false);
         if let Some(path) = action.reveal {
             util::open_path(&path);
         }
         if let Some(node) = action.opened {
-            host.open_location(node, Source::Project);
+            host.select_source(me, node, Source::Project);
         }
     }
 }

@@ -10,14 +10,20 @@ mod ext;
 mod extension;
 mod host;
 mod logging;
+mod node_overlay;
 mod platform;
 mod quick_open;
 mod settings_ui;
+mod splash;
 mod theme;
 mod thumbs;
 mod util;
 mod watcher;
 mod widgets;
+mod wiring;
+
+/// The app icon (the Python app's `icon.ico`, 256 px).
+pub const ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
 
 fn main() -> eframe::Result {
     let settings = backpack_core::settings::AppSettings::load();
@@ -28,7 +34,8 @@ fn main() -> eframe::Result {
             .with_title("Moseng Backpack")
             .with_inner_size(size)
             .with_min_inner_size([720.0, 420.0])
-            .with_drag_and_drop(true),
+            .with_drag_and_drop(true)
+            .with_icon(eframe::icon_data::from_png_bytes(ICON_PNG).unwrap_or_default()),
         ..Default::default()
     };
     eframe::run_native("Moseng Backpack", options, Box::new(|cc| Ok(Box::new(app::BackpackApp::new(cc)))))

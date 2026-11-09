@@ -2,115 +2,70 @@
 //!
 //! Like the Python panel it is session-scoped (not persisted) and has no
 //! file operations — removing only ever affects the tray, never the disk.
+//! The tray lives in the host, so every Collection panel shows the same
+//! items; each keeps its own selection. "Add Selection" takes the selection
+//! of the Explorers wired into it (`collect` port), else the most recent
+//! selection anywhere.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use backpack_core::scanner::{ScannedAsset, ScannedMaterial};
 use egui::{RichText, Ui, vec2};
 
-use crate::event::Event;
 use crate::extension::{Extension, Slot};
-use crate::host::{Host, Item};
+use crate::host::{Host, Owned};
 use crate::util;
 use crate::widgets::thumb_card;
 
-#[derive(Clone)]
-enum Collected {
-    Material(ScannedMaterial),
-    Asset(ScannedAsset),
+fn title_of(item: &Owned) -> &str {
+    match item {
+        Owned::Material(m) => &m.name,
+        Owned::Asset(a) => &a.filename,
+    }
 }
 
-impl Collected {
-    fn path(&self) -> &Path {
-        match self {
-            Collected::Material(m) => &m.path,
-            Collected::Asset(a) => &a.path,
-        }
+fn subtitle_of(item: &Owned) -> String {
+    match item {
+        Owned::Material(m) => util::plural(m.maps.len(), "map", "maps"),
+        Owned::Asset(a) => a.asset_type.clone(),
     }
+}
 
-    fn is_material(&self) -> bool {
-        matches!(self, Collected::Material(_))
-    }
-
-    fn title(&self) -> &str {
-        match self {
-            Collected::Material(m) => &m.name,
-            Collected::Asset(a) => &a.filename,
-        }
-    }
-
-    fn subtitle(&self) -> String {
-        match self {
-            Collected::Material(m) => util::plural(m.maps.len(), "map", "maps"),
-            Collected::Asset(a) => a.asset_type.clone(),
-        }
-    }
-
-    /// (thumbnail source, known preview cache)
-    fn thumb(&self) -> (Option<&Path>, Option<&Path>) {
-        match self {
-            Collected::Material(m) => (m.preview_path.as_deref(), m.preview_cache.as_deref()),
-            Collected::Asset(a) => (Some(&a.path), a.preview_cache.as_deref()),
-        }
+/// (thumbnail source, known preview cache)
+fn thumb_of(item: &Owned) -> (Option<&Path>, Option<&Path>) {
+    match item {
+        Owned::Material(m) => (m.preview_path.as_deref(), m.preview_cache.as_deref()),
+        Owned::Asset(a) => (Some(&a.path), a.preview_cache.as_deref()),
     }
 }
 
 #[derive(Default)]
 pub struct Collection {
-    items: Vec<Collected>,
     selected: HashSet<PathBuf>,
 }
 
-impl Collection {
-    /// Add the Explorer selection (duplicates are skipped).
-    fn add_selection(&mut self, host: &mut Host) {
-        let mut added = 0;
-        for p in host.selection().to_vec() {
-            let item = match host.item(&p) {
-                Some(Item::Material(m)) => Collected::Material(m.clone()),
-                Some(Item::Asset(a)) => Collected::Asset(a.clone()),
-                None => continue,
-            };
-            let dup = self.items.iter().any(|c| c.is_material() == item.is_material() && c.path() == item.path());
-            if !dup {
-                self.items.push(item);
-                added += 1;
-            }
-        }
-        if added > 0 {
-            host.notify(format!("Added {} to the collection", util::plural(added, "item", "items")));
-        }
-    }
-}
-
 impl Extension for Collection {
-    fn id(&self) -> &'static str {
+    fn kind(&self) -> &'static str {
         "collection"
     }
 
-    fn title(&self, _host: &Host) -> String {
-        if self.items.is_empty() { "Collection".into() } else { format!("Collection ({})", self.items.len()) }
+    fn title(&self, host: &Host, _me: &str) -> String {
+        if host.tray.is_empty() { "Collection".into() } else { format!("Collection ({})", host.tray.len()) }
     }
 
     fn default_slot(&self) -> Slot {
         Slot::Bottom
     }
 
-    fn on_event(&mut self, event: &Event, host: &mut Host) {
-        if *event == Event::CollectSelection {
-            self.add_selection(host);
-        }
-    }
-
-    fn ui(&mut self, ui: &mut Ui, host: &mut Host) {
+    fn ui(&mut self, ui: &mut Ui, host: &mut Host, me: &str) {
         let pal = host.palette;
+        self.selected.retain(|p| host.tray.iter().any(|c| c.path() == p));
         ui.horizontal(|ui| {
-            let n = self.items.len();
+            let n = host.tray.len();
             ui.label(if n == 0 { "Empty".to_string() } else { util::plural(n, "item", "items") });
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.add_enabled(n > 0, egui::Button::new("Clear")).clicked() {
-                    self.items.clear();
+                    host.tray.clear();
                     self.selected.clear();
                 }
                 if ui
@@ -118,21 +73,21 @@ impl Extension for Collection {
                     .on_hover_text("Remove the items selected in the collection")
                     .clicked()
                 {
-                    self.items.retain(|c| !self.selected.contains(c.path()));
+                    host.tray.retain(|c| !self.selected.contains(c.path()));
                     self.selected.clear();
                 }
                 if ui
-                    .add_enabled(!host.selection().is_empty(), egui::Button::new("Add Selection"))
+                    .add_enabled(host.can_collect_for(me), egui::Button::new("Add Selection"))
                     .on_hover_text("Add the items selected in the Explorer")
                     .clicked()
                 {
-                    self.add_selection(host);
+                    host.collect_for(me);
                 }
             });
         });
         ui.separator();
 
-        if self.items.is_empty() {
+        if host.tray.is_empty() {
             ui.centered_and_justified(|ui| {
                 ui.label(
                     RichText::new(
@@ -148,7 +103,7 @@ impl Extension for Collection {
         let gap = 8.0;
         let card = vec2(120.0, 120.0 + 34.0);
         let cols = ((ui.available_width() + gap) / (card.x + gap)).floor().max(1.0) as usize;
-        let rows = self.items.len().div_ceil(cols);
+        let rows = host.tray.len().div_ceil(cols);
         ui.spacing_mut().item_spacing = vec2(gap, gap);
         let mods = ui.input(|i| i.modifiers);
         let mut clicked: Option<PathBuf> = None;
@@ -160,8 +115,8 @@ impl Extension for Collection {
             |ui, range| {
                 for row in range {
                     ui.horizontal(|ui| {
-                        for item in self.items.iter().skip(row * cols).take(cols) {
-                            let (src, cache) = item.thumb();
+                        for item in host.tray.iter().skip(row * cols).take(cols) {
+                            let (src, cache) = thumb_of(item);
                             let selected = self.selected.contains(item.path());
                             let r = thumb_card(
                                 ui,
@@ -170,8 +125,8 @@ impl Extension for Collection {
                                 item.path(),
                                 src,
                                 cache,
-                                item.title(),
-                                &item.subtitle(),
+                                title_of(item),
+                                &subtitle_of(item),
                                 selected,
                                 card,
                             );

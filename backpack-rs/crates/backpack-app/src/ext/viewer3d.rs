@@ -236,16 +236,17 @@ impl Default for Viewer3D {
 }
 
 impl Viewer3D {
-    /// The single selected material, if any.
-    fn selected_material(host: &Host) -> Option<PathBuf> {
-        match host.selection() {
-            [one] => matches!(host.item(one), Some(Item::Material(_))).then(|| one.clone()),
+    /// The single material selected in the Explorer wired into `me`, if any.
+    fn selected_material(host: &Host, me: &str) -> Option<PathBuf> {
+        let pane = host.pane_for(me)?;
+        match pane.selection() {
+            [one] => matches!(pane.item(one), Some(Item::Material(_))).then(|| one.clone()),
             _ => None,
         }
     }
 
-    fn start_loading(&mut self, host: &Host, material: PathBuf, ctx: &egui::Context) {
-        let Some(Item::Material(m)) = host.item(&material) else { return };
+    fn start_loading(&mut self, host: &Host, me: &str, material: PathBuf, ctx: &egui::Context) {
+        let Some(Item::Material(m)) = host.pane_for(me).and_then(|p| p.item(&material)) else { return };
         let mut found: Vec<(&'static str, PathBuf)> = Vec::new();
         for a in &m.maps {
             if let Some(r) = role(&a.sub_type)
@@ -286,11 +287,11 @@ impl Viewer3D {
 }
 
 impl Extension for Viewer3D {
-    fn id(&self) -> &'static str {
+    fn kind(&self) -> &'static str {
         "viewer3d"
     }
 
-    fn title(&self, _host: &Host) -> String {
+    fn title(&self, _host: &Host, _me: &str) -> String {
         "3D View".into()
     }
 
@@ -298,23 +299,23 @@ impl Extension for Viewer3D {
         Slot::Right
     }
 
-    fn on_event(&mut self, event: &Event, _host: &mut Host) {
+    fn on_event(&mut self, event: &Event, _host: &mut Host, _me: &str) {
         if *event == Event::LibraryLoaded {
             self.shown = None;
             self.image = None;
         }
     }
 
-    fn ui(&mut self, ui: &mut Ui, host: &mut Host) {
+    fn ui(&mut self, ui: &mut Ui, host: &mut Host, me: &str) {
         let pal = host.palette;
         self.poll_loading();
-        let wanted = Self::selected_material(host);
+        let wanted = Self::selected_material(host, me);
         let pending = self.loading.as_ref().map(|(p, _)| p.clone());
         if let Some(w) = &wanted
             && self.shown.as_ref() != Some(w)
             && pending.as_ref() != Some(w)
         {
-            self.start_loading(host, w.clone(), ui.ctx());
+            self.start_loading(host, me, w.clone(), ui.ctx());
         }
 
         ui.horizontal(|ui| {

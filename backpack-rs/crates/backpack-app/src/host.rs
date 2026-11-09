@@ -1,9 +1,11 @@
 //! The host: shared state and services every panel works with — library and
-//! project trees, the open folder and its scan results, filter/search/sort,
-//! selection, the tag registry, thumbnails, background jobs and the event
-//! queue. Extensions only talk to each other through this.
+//! project trees, the Explorer instances (each with its own open folder,
+//! scan results, search/sort and selection), the wiring between panel
+//! instances, filter states, the tag registry, thumbnails, background jobs,
+//! the Collection tray and the event queue. Panels only talk to each other
+//! through this.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -25,6 +27,10 @@ use crate::event::Event;
 use crate::theme::Palette;
 use crate::thumbs::ThumbCache;
 use crate::watcher::FolderWatcher;
+use crate::wiring::{self, Edge, Port};
+
+/// The first Explorer — the dock's centre, always present.
+pub const PRIMARY: &str = "explorer";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
@@ -32,7 +38,7 @@ pub enum Source {
     Project,
 }
 
-/// The folder open in the Explorer.
+/// The folder open in an Explorer.
 #[derive(Clone, Debug)]
 pub struct Location {
     pub node: FolderNode,
@@ -52,6 +58,118 @@ pub enum ItemRef {
 pub enum Item<'a> {
     Material(&'a ScannedMaterial),
     Asset(&'a ScannedAsset),
+}
+
+/// An item gathered in the Collection tray.
+#[derive(Clone)]
+pub enum Owned {
+    Material(ScannedMaterial),
+    Asset(ScannedAsset),
+}
+
+impl Owned {
+    pub fn path(&self) -> &Path {
+        match self {
+            Owned::Material(m) => &m.path,
+            Owned::Asset(a) => &a.path,
+        }
+    }
+
+    pub fn is_material(&self) -> bool {
+        matches!(self, Owned::Material(_))
+    }
+}
+
+/// One Explorer instance: the folder it shows and how.
+#[derive(Default)]
+pub struct Pane {
+    pub location: Option<Location>,
+    pub materials: Vec<ScannedMaterial>,
+    pub assets: Vec<ScannedAsset>,
+    /// Filtered + sorted indices into `materials` / `assets`.
+    pub view: View,
+    /// Lower-cased search query.
+    pub search: String,
+    pub sort: SortMode,
+    pub latest_only: bool,
+    /// Project folders: also show files of sub-folders.
+    pub include_subfolders: bool,
+    pub scanning: bool,
+    selection: Vec<PathBuf>,
+    selected: HashSet<PathBuf>,
+    lookup: HashMap<PathBuf, ItemRef>,
+    size_cache: HashMap<PathBuf, u64>,
+    scan_gen: u64,
+}
+
+impl Pane {
+    pub fn item_ref(&self, path: &Path) -> Option<ItemRef> {
+        self.lookup.get(path).copied()
+    }
+
+    pub fn item(&self, path: &Path) -> Option<Item<'_>> {
+        Some(match self.item_ref(path)? {
+            ItemRef::Material(i) => Item::Material(&self.materials[i]),
+            ItemRef::Map(i, j) => Item::Asset(&self.materials[i].maps[j]),
+            ItemRef::Asset(i) => Item::Asset(&self.assets[i]),
+        })
+    }
+
+    fn owned(&self, path: &Path) -> Option<Owned> {
+        Some(match self.item(path)? {
+            Item::Material(m) => Owned::Material(m.clone()),
+            Item::Asset(a) => Owned::Asset(a.clone()),
+        })
+    }
+
+    pub fn selection(&self) -> &[PathBuf] {
+        &self.selection
+    }
+
+    pub fn is_selected(&self, path: &Path) -> bool {
+        self.selected.contains(path)
+    }
+
+    pub fn total(&self) -> usize {
+        self.materials.len() + self.assets.len()
+    }
+
+    fn asset_mut(&mut self, path: &Path) -> Option<&mut ScannedAsset> {
+        match self.item_ref(path)? {
+            ItemRef::Map(i, j) => Some(&mut self.materials[i].maps[j]),
+            ItemRef::Asset(i) => Some(&mut self.assets[i]),
+            ItemRef::Material(_) => None,
+        }
+    }
+
+    fn material_mut(&mut self, path: &Path) -> Option<&mut ScannedMaterial> {
+        match self.item_ref(path)? {
+            ItemRef::Material(i) => Some(&mut self.materials[i]),
+            _ => None,
+        }
+    }
+
+    fn rebuild_lookup(&mut self) {
+        self.lookup.clear();
+        for (i, m) in self.materials.iter().enumerate() {
+            self.lookup.insert(m.path.clone(), ItemRef::Material(i));
+            for (j, a) in m.maps.iter().enumerate() {
+                self.lookup.insert(a.path.clone(), ItemRef::Map(i, j));
+            }
+        }
+        for (i, a) in self.assets.iter().enumerate() {
+            self.lookup.insert(a.path.clone(), ItemRef::Asset(i));
+        }
+    }
+
+    fn clear_results(&mut self) {
+        self.materials.clear();
+        self.assets.clear();
+        self.lookup.clear();
+        self.view = View::default();
+        self.size_cache.clear();
+        self.scanning = false;
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -97,6 +215,8 @@ pub fn now_secs() -> f64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
 }
 
+type ScanMsg = (String, u64, ScanResult);
+
 pub struct Host {
     pub ctx: egui::Context,
     pub settings: AppSettings,
@@ -106,37 +226,37 @@ pub struct Host {
     pub library: Option<FolderNode>,
     pub project_root: Option<PathBuf>,
     pub project: Option<FolderNode>,
-    pub location: Option<Location>,
-    pub materials: Vec<ScannedMaterial>,
-    pub assets: Vec<ScannedAsset>,
-    /// Filtered + sorted indices into `materials` / `assets`.
-    pub view: View,
-    pub filter: FilterState,
-    /// Lower-cased search query.
-    pub search: String,
-    pub sort: SortMode,
-    pub latest_only: bool,
-    /// Project folders: also show files of sub-folders.
-    pub include_subfolders: bool,
+    /// Explorer instances by key (public so an Explorer can read its pane
+    /// while drawing thumbnails from `thumbs`).
+    pub panes: BTreeMap<String, Pane>,
+    /// The Explorer the user worked in last — keyboard shortcuts and
+    /// Quick-Open act on it.
+    pub active_explorer: String,
+    /// Filter instances' state by key.
+    filters: HashMap<String, FilterState>,
+    /// The folder last picked in each Library / Projects instance.
+    sources: HashMap<String, (FolderNode, Source)>,
+    /// Every registered panel instance, in creation order.
+    panels: Vec<String>,
+    edges: BTreeSet<Edge>,
+    /// The Collection tray, shared by every Collection panel (session only).
+    pub tray: Vec<Owned>,
+    /// The Explorer whose selection was most recently non-empty.
+    last_selection: Option<String>,
     pub tags: TagRegistry,
     pub thumbs: ThumbCache,
-    /// Auto-reload when the open folder changes on disk.
+    /// Auto-reload when an open folder changes on disk.
     watcher: FolderWatcher,
     pub status: String,
     /// A job result shown over `status` for a few seconds.
     notice: Option<(String, Instant)>,
-    pub scanning: bool,
     pub job: Option<Job>,
     /// Set by panels that want the Settings window opened.
     pub request_settings: bool,
-    selection: Vec<PathBuf>,
-    selected: HashSet<PathBuf>,
     events: Vec<Event>,
-    lookup: HashMap<PathBuf, ItemRef>,
-    size_cache: HashMap<PathBuf, u64>,
     scan_gen: u64,
-    scan_tx: Sender<(u64, ScanResult)>,
-    scan_rx: Receiver<(u64, ScanResult)>,
+    scan_tx: Sender<ScanMsg>,
+    scan_rx: Receiver<ScanMsg>,
 }
 
 impl Host {
@@ -150,28 +270,22 @@ impl Host {
             library: None,
             project_root: None,
             project: None,
-            location: None,
-            materials: Vec::new(),
-            assets: Vec::new(),
-            view: View::default(),
-            filter: FilterState::default(),
-            search: String::new(),
-            sort: SortMode::Name,
-            latest_only: false,
-            include_subfolders: false,
+            panes: BTreeMap::new(),
+            active_explorer: PRIMARY.to_string(),
+            filters: HashMap::new(),
+            sources: HashMap::new(),
+            panels: Vec::new(),
+            edges: BTreeSet::new(),
+            tray: Vec::new(),
+            last_selection: None,
             tags: TagRegistry::new(),
             thumbs: ThumbCache::new(ctx),
             watcher: FolderWatcher::new(ctx),
             status: String::new(),
             notice: None,
-            scanning: false,
             job: None,
             request_settings: false,
-            selection: Vec::new(),
-            selected: HashSet::new(),
             events: Vec::new(),
-            lookup: HashMap::new(),
-            size_cache: HashMap::new(),
             scan_gen: 0,
             scan_tx,
             scan_rx,
@@ -191,43 +305,238 @@ impl Host {
         std::mem::take(&mut self.events)
     }
 
+    // ── Panel instances & wiring ────────────────────────────────────────────
+
+    /// A panel instance was created. The first instance of each kind is wired
+    /// to the first instances of the kinds it links with (so the app works
+    /// out of the box); duplicates start unwired, i.e. independent — as in
+    /// Python's `_add_default_edges_for`.
+    pub fn register_panel(&mut self, key: &str) {
+        if self.panels.iter().any(|k| k == key) {
+            return;
+        }
+        self.panels.push(key.to_string());
+        let kind = wiring::kind_of(key);
+        match kind {
+            "explorer" => {
+                self.panes.insert(key.to_string(), Pane::default());
+            }
+            "filter" => {
+                self.filters.insert(key.to_string(), FilterState::default());
+            }
+            _ => {}
+        }
+        if self.panels.iter().filter(|k| wiring::kind_of(k) == kind).count() == 1 {
+            for &(s, t, port) in wiring::LINKS {
+                let first = |k: &str| self.first_of(k).filter(|o| *o != key).map(str::to_string);
+                let dst = if s == kind { first(t) } else { None };
+                let src = if t == kind { first(s) } else { None };
+                if let Some(dst) = dst {
+                    self.edges.insert((key.to_string(), dst, port));
+                }
+                if let Some(src) = src {
+                    self.edges.insert((src, key.to_string(), port));
+                }
+            }
+        }
+        if kind == "explorer" {
+            // Python's `_seed_explorer`: show what a wired source has picked.
+            let seed = self
+                .edges
+                .iter()
+                .filter(|(_, d, p)| d == key && *p == Port::Address)
+                .find_map(|(s, _, _)| self.sources.get(s).cloned());
+            if let Some((node, source)) = seed {
+                self.open_location(key, node, source);
+            }
+        }
+        self.emit(Event::WiringChanged);
+    }
+
+    /// A duplicate panel was closed: forget its state and wiring.
+    pub fn unregister_panel(&mut self, key: &str) {
+        self.panels.retain(|k| k != key);
+        self.panes.remove(key);
+        self.filters.remove(key);
+        self.sources.remove(key);
+        self.edges.retain(|(s, d, _)| s != key && d != key);
+        if self.last_selection.as_deref() == Some(key) {
+            self.last_selection = None;
+        }
+        if self.active_explorer == key {
+            self.active_explorer = PRIMARY.to_string();
+        }
+        self.update_watch();
+        self.recompute_all_views();
+        self.emit(Event::WiringChanged);
+    }
+
+    /// The first registered instance of `kind`.
+    pub fn first_of(&self, kind: &str) -> Option<&str> {
+        self.panels.iter().find(|k| wiring::kind_of(k) == kind).map(String::as_str)
+    }
+
+    pub fn edges(&self) -> Vec<Edge> {
+        self.edges.iter().cloned().collect()
+    }
+
+    #[cfg(test)]
+    pub fn has_edge(&self, src: &str, dst: &str, port: Port) -> bool {
+        self.edges.iter().any(|(s, d, p)| s == src && d == dst && *p == port)
+    }
+
+    /// Replace the wiring with a saved set; edges between instances that no
+    /// longer exist (or kinds that don't link) are dropped.
+    pub fn set_edges(&mut self, edges: Vec<Edge>) {
+        let known = |k: &str| self.panels.iter().any(|p| p == k);
+        self.edges =
+            edges.into_iter().filter(|(s, d, p)| known(s) && known(d) && wiring::link_port(s, d) == Some(*p)).collect();
+        self.recompute_all_views();
+        self.emit(Event::WiringChanged);
+    }
+
+    /// Connect / disconnect, with the data-flow side effects of Python's
+    /// `set_edge`: a new address source opens its folder, losing the last
+    /// one empties the Explorer, a filter change re-filters.
+    pub fn set_edge(&mut self, src: &str, dst: &str, port: Port, on: bool) {
+        let edge = (src.to_string(), dst.to_string(), port);
+        let changed = if on { self.edges.insert(edge) } else { self.edges.remove(&edge) };
+        if !changed {
+            return;
+        }
+        match port {
+            Port::Address if self.panes.contains_key(dst) => {
+                if on {
+                    if let Some((node, source)) = self.sources.get(src).cloned() {
+                        self.open_location(dst, node, source);
+                    }
+                } else if self.source_of(dst, Port::Address).is_none() {
+                    self.clear_explorer(dst);
+                }
+            }
+            Port::Filter => self.apply_view(dst),
+            _ => {}
+        }
+        self.emit(Event::WiringChanged);
+    }
+
+    /// The (first) instance wired into `dst`'s `port`.
+    pub fn source_of(&self, dst: &str, port: Port) -> Option<&str> {
+        self.edges.iter().find(|(_, d, p)| d == dst && *p == port).map(|(s, _, _)| s.as_str())
+    }
+
+    pub fn targets_of(&self, src: &str, port: Port) -> Vec<String> {
+        self.edges.iter().filter(|(s, _, p)| s == src && *p == port).map(|(_, d, _)| d.clone()).collect()
+    }
+
+    /// The Explorer feeding a consumer panel (Inspector, Synapse, …).
+    pub fn explorer_for(&self, panel: &str) -> Option<&str> {
+        let port = *wiring::inputs(wiring::kind_of(panel)).first()?;
+        self.edges
+            .iter()
+            .find(|(s, d, p)| d == panel && *p == port && self.panes.contains_key(s))
+            .map(|(s, _, _)| s.as_str())
+    }
+
+    pub fn pane(&self, exp: &str) -> Option<&Pane> {
+        self.panes.get(exp)
+    }
+
+    /// The pane of the Explorer feeding `panel`.
+    pub fn pane_for(&self, panel: &str) -> Option<&Pane> {
+        self.explorer_for(panel).and_then(|e| self.panes.get(e))
+    }
+
+    /// The folder last picked in a Library / Projects instance.
+    pub fn source_selection(&self, src: &str) -> Option<&Path> {
+        self.sources.get(src).map(|(n, _)| n.disk_path.as_path())
+    }
+
     // ── Library / project ───────────────────────────────────────────────────
 
     /// (Re)open the library on the configured drive, restore the project and
-    /// the last folder.
+    /// the last folder — Python's `init_drive`. The startup screen runs the
+    /// same steps one frame apart so it can describe each.
     pub fn init_library(&mut self) {
-        self.clear_results();
-        self.location = None;
+        if self.begin_library() {
+            self.load_tags();
+            self.build_tree();
+            self.restore_project();
+            self.open_last_folder();
+        }
+    }
+
+    /// Step 1: empty every Explorer and open `DRIVE:\BACKPACK` (created if
+    /// missing); `false` when there is no usable drive.
+    pub fn begin_library(&mut self) -> bool {
+        for pane in self.panes.values_mut() {
+            pane.location = None;
+            pane.clear_results();
+            pane.selection.clear();
+            pane.selected.clear();
+        }
+        self.sources.clear();
         let letter = self.settings.drive_letter.trim().trim_end_matches(':').to_string();
         if letter.is_empty() {
             self.set_root(None);
             self.status = "Choose the library drive in Settings.".into();
             self.emit(Event::LibraryLoaded);
-            return;
+            return false;
         }
         let root_path = PathBuf::from(format!("{letter}:\\BACKPACK"));
         if let Err(e) = fs::create_dir_all(&root_path) {
             self.set_root(None);
             self.status = format!("Cannot open {}: {e}", root_path.display());
             self.emit(Event::LibraryLoaded);
-            return;
+            return false;
         }
-        self.set_root(Some(root_path.clone()));
-        self.tags = tags::load_tag_registry(&root_path);
-        self.library = Some(folder_model::build_folder_tree(&root_path, self.settings.quixel_enabled));
+        self.status = format!("BACKPACK: {}", root_path.display());
+        self.set_root(Some(root_path));
+        true
+    }
 
-        let project = PathBuf::from(&self.settings.project_root);
-        if !self.settings.project_root.is_empty() && project.exists() {
+    /// Step 2: the tag registry.
+    pub fn load_tags(&mut self) {
+        if let Some(r) = &self.root {
+            self.tags = tags::load_tag_registry(r);
+        }
+    }
+
+    /// Step 3: the library folder tree.
+    pub fn build_tree(&mut self) {
+        self.reload_library_tree();
+    }
+
+    /// A project from the settings that still exists.
+    pub fn has_project_to_restore(&self) -> bool {
+        !self.settings.project_root.is_empty() && Path::new(&self.settings.project_root).exists()
+    }
+
+    /// Step 4: the active project.
+    pub fn restore_project(&mut self) {
+        if self.has_project_to_restore() {
+            let project = PathBuf::from(&self.settings.project_root);
             self.project = Some(folder_model::build_project_tree(&project));
             self.project_root = Some(project);
         }
+    }
 
+    /// Step 5: the last folder, through the first Library panel (Python's
+    /// `_navigate_to_path(last)`).
+    pub fn open_last_folder(&mut self) {
+        let Some(library) = self.library.as_ref() else { return };
         let last = PathBuf::from(&self.settings.last_folder_path);
-        let library = self.library.as_ref().expect("library tree just built");
         let node = library.find(&last).unwrap_or(library).clone();
-        self.status = format!("BACKPACK: {}", root_path.display());
-        self.open_location(node, Source::Library);
+        match self.first_of("library").map(str::to_string) {
+            Some(lib) => self.select_source(&lib, node, Source::Library),
+            None => self.open_location(PRIMARY, node, Source::Library),
+        }
         self.emit(Event::LibraryLoaded);
+    }
+
+    /// Any Explorer still scanning.
+    pub fn any_scanning(&self) -> bool {
+        self.panes.values().any(|p| p.scanning)
     }
 
     fn set_root(&mut self, root_path: Option<PathBuf>) {
@@ -261,7 +570,7 @@ impl Host {
     pub fn full_refresh(&mut self) {
         self.reload_library_tree();
         self.reload_project_tree();
-        self.rescan();
+        self.rescan_all();
         self.emit(Event::LibraryChanged);
     }
 
@@ -286,11 +595,15 @@ impl Host {
         self.project_root = None;
         self.settings.project_root.clear();
         let _ = self.settings.save();
-        if self.location.as_ref().is_some_and(|l| l.source == Source::Project) {
-            self.location = None;
-            self.watcher.watch(&[]);
-            self.clear_results();
-            self.emit(Event::ScanFinished);
+        self.sources.retain(|_, (_, source)| *source != Source::Project);
+        let showing: Vec<String> = self
+            .panes
+            .iter()
+            .filter(|(_, p)| p.location.as_ref().is_some_and(|l| l.source == Source::Project))
+            .map(|(k, _)| k.clone())
+            .collect();
+        for exp in showing {
+            self.clear_explorer(&exp);
         }
         self.emit(Event::ProjectChanged);
     }
@@ -303,10 +616,10 @@ impl Host {
         }
     }
 
-    /// Path of the open folder as (label, folder) pairs: the tree nodes down
-    /// to it, plus plain sub-folders when it is an ad-hoc folder below a node.
-    pub fn crumbs(&self) -> Vec<(String, PathBuf)> {
-        let Some(loc) = &self.location else { return Vec::new() };
+    /// Path of an Explorer's folder as (label, folder) pairs: the tree nodes
+    /// down to it, plus plain sub-folders when it is an ad-hoc folder below a node.
+    pub fn crumbs(&self, exp: &str) -> Vec<(String, PathBuf)> {
+        let Some(loc) = self.panes.get(exp).and_then(|p| p.location.as_ref()) else { return Vec::new() };
         let path = &loc.node.disk_path;
         let fallback = vec![(loc.node.display_name.clone(), path.clone())];
         let Some(tree) = self.tree_of(loc.source) else { return fallback };
@@ -325,54 +638,86 @@ impl Host {
         out
     }
 
-    pub fn breadcrumb(&self) -> String {
-        self.crumbs().into_iter().map(|(label, _)| label).collect::<Vec<_>>().join("  ›  ")
+    pub fn breadcrumb(&self, exp: &str) -> String {
+        self.crumbs(exp).into_iter().map(|(label, _)| label).collect::<Vec<_>>().join("  ›  ")
     }
 
     // ── Navigation / scanning ───────────────────────────────────────────────
 
-    pub fn open_location(&mut self, node: FolderNode, source: Source) {
+    /// A folder was picked in a Library / Projects instance: remember it and
+    /// open it in every Explorer wired to that source (Python's
+    /// `_on_source_selected`).
+    pub fn select_source(&mut self, src: &str, node: FolderNode, source: Source) {
+        self.sources.insert(src.to_string(), (node.clone(), source));
+        for exp in self.targets_of(src, Port::Address) {
+            if self.panes.contains_key(&exp) {
+                self.open_location(&exp, node.clone(), source);
+            }
+        }
+    }
+
+    /// Open `path` from Explorer `exp` (breadcrumbs, Synapse, Quick-Open):
+    /// through its address source when one of the right kind is wired — so
+    /// the tree highlight and every Explorer on that source follow, as with
+    /// Python's address bar — otherwise in `exp` alone.
+    pub fn navigate(&mut self, exp: &str, path: &Path) {
+        let Some((node, source)) = self.resolve_folder(path) else { return };
+        let want = match source {
+            Source::Library => "library",
+            Source::Project => "projects",
+        };
+        let src = self
+            .edges
+            .iter()
+            .find(|(s, d, p)| d == exp && *p == Port::Address && wiring::kind_of(s) == want)
+            .map(|(s, _, _)| s.clone());
+        match src {
+            Some(src) => self.select_source(&src, node, source),
+            None => self.open_location(exp, node, source),
+        }
+    }
+
+    pub fn open_location(&mut self, exp: &str, node: FolderNode, source: Source) {
         let scan_root = match source {
             Source::Library => self.root.clone(),
             Source::Project => self.project_root.clone(),
         };
         let Some(scan_root) = scan_root else { return };
+        if !self.panes.contains_key(exp) {
+            return;
+        }
         if source == Source::Library {
             self.settings.last_folder_path = node.disk_path.to_string_lossy().into_owned();
         }
-        self.search.clear();
-        self.set_selection(Vec::new());
-        self.watcher.watch(std::slice::from_ref(&node.disk_path));
-        self.location = Some(Location { node, scan_root, source });
-        self.start_scan();
-        self.emit(Event::FolderOpened);
+        if let Some(pane) = self.panes.get_mut(exp) {
+            pane.search.clear();
+            pane.location = Some(Location { node, scan_root, source });
+        }
+        self.set_selection(exp, Vec::new());
+        self.start_scan(exp);
+        self.update_watch();
+        self.emit(Event::FolderOpened(exp.to_string()));
     }
 
-    /// Open any folder in the Explorer: its tree node if it has one,
-    /// otherwise an ad-hoc node scanned like its nearest tree ancestor (e.g.
-    /// a `SOURCE_*` container inside PBR Materials). Python's Synapse fell
-    /// back to the library root for such folders.
-    pub fn open_folder_path(&mut self, path: &Path) {
-        let mut target: Option<(FolderNode, Source)> = None;
+    /// The tree node for `path`, or an ad-hoc node scanned like its nearest
+    /// tree ancestor (e.g. a `SOURCE_*` container inside PBR Materials).
+    /// Python's Synapse fell back to the library root for such folders.
+    fn resolve_folder(&self, path: &Path) -> Option<(FolderNode, Source)> {
         for source in [Source::Library, Source::Project] {
             let Some(tree) = self.tree_of(source) else { continue };
             if let Some(node) = tree.find(path) {
-                target = Some((node.clone(), source));
-                break;
+                return Some((node.clone(), source));
             }
             let Some(anchor) = deepest_node_containing(tree, path) else { continue };
             let mode = match anchor.scan_mode {
                 ScanMode::None if ["Materials", "Images", "Models"].contains(&anchor.disk_name.as_str()) => {
                     folder_model::infer_scan_mode(&anchor.disk_name)
                 }
-                ScanMode::None => {
-                    target = Some((anchor.clone(), source));
-                    break;
-                }
+                ScanMode::None => return Some((anchor.clone(), source)),
                 mode => mode,
             };
             let name = pyfs::file_name(path);
-            target = Some((
+            return Some((
                 FolderNode {
                     display_name: folder_model::disk_to_display(&name),
                     disk_name: name,
@@ -386,72 +731,91 @@ impl Host {
                 },
                 source,
             ));
-            break;
         }
-        if let Some((node, source)) = target {
-            self.open_location(node, source);
+        None
+    }
+
+    fn clear_explorer(&mut self, exp: &str) {
+        if let Some(pane) = self.panes.get_mut(exp) {
+            pane.location = None;
+            pane.clear_results();
+        }
+        self.set_selection(exp, Vec::new());
+        self.update_watch();
+        self.emit(Event::ScanFinished(exp.to_string()));
+    }
+
+    /// Re-scan an Explorer's folder (selection is kept where items still exist).
+    pub fn rescan(&mut self, exp: &str) {
+        self.start_scan(exp);
+    }
+
+    /// Re-scan every Explorer (import, refresh, auto-reload).
+    pub fn rescan_all(&mut self) {
+        let keys: Vec<String> = self.panes.keys().cloned().collect();
+        for exp in keys {
+            self.start_scan(&exp);
         }
     }
 
-    /// Re-scan the open folder (selection is kept where items still exist).
-    pub fn rescan(&mut self) {
-        self.start_scan();
-    }
-
-    fn start_scan(&mut self) {
-        let Some(loc) = &self.location else { return };
+    fn start_scan(&mut self, exp: &str) {
+        let Some(pane) = self.panes.get_mut(exp) else { return };
+        let Some(loc) = &pane.location else { return };
         self.scan_gen += 1;
         let generation = self.scan_gen;
+        pane.scan_gen = generation;
+        pane.scanning = true;
         let node = loc.node.clone();
         let scan_root = loc.scan_root.clone();
         // The asset library is always recursive; projects follow the toggle.
-        let recursive = loc.source == Source::Library || self.include_subfolders;
-        self.scanning = true;
+        let recursive = loc.source == Source::Library || pane.include_subfolders;
         self.status = format!("Scanning {}…", node.display_name);
         let tx = self.scan_tx.clone();
         let ctx = self.ctx.clone();
+        let key = exp.to_string();
         std::thread::spawn(move || {
             let result = if recursive {
                 scanner::scan_folder_recursive(&node, &scan_root)
             } else {
                 scanner::scan_folder_node(&node, &scan_root)
             };
-            let _ = tx.send((generation, result));
+            let _ = tx.send((key, generation, result));
             ctx.request_repaint();
         });
     }
 
-    fn clear_results(&mut self) {
-        self.materials.clear();
-        self.assets.clear();
-        self.lookup.clear();
-        self.view = View::default();
-        self.size_cache.clear();
-        self.set_selection(Vec::new());
+    fn update_watch(&mut self) {
+        let mut folders: Vec<PathBuf> =
+            self.panes.values().filter_map(|p| p.location.as_ref().map(|l| l.node.disk_path.clone())).collect();
+        folders.sort();
+        folders.dedup();
+        self.watcher.watch(&folders);
     }
 
     /// Poll workers. Call once at the start of every frame.
     pub fn begin_frame(&mut self) {
         self.thumbs.begin_frame(&self.ctx);
         // Python's `_on_dir_changed` → 700 ms timer → `_reload_current_folder`.
-        if self.watcher.poll(&self.ctx) && self.location.is_some() {
-            self.rescan();
+        if self.watcher.poll(&self.ctx) {
+            self.rescan_all();
         }
-        while let Ok((generation, (mats, assets))) = self.scan_rx.try_recv() {
-            if generation != self.scan_gen {
-                continue; // stale scan of a folder we already left
+        while let Ok((exp, generation, (mats, assets))) = self.scan_rx.try_recv() {
+            let Some(pane) = self.panes.get_mut(&exp) else { continue };
+            if generation != pane.scan_gen {
+                continue; // stale scan of a folder this Explorer already left
             }
-            self.materials = mats;
-            self.assets = assets;
-            self.scanning = false;
-            self.size_cache.clear();
-            self.rebuild_lookup();
-            let keep: Vec<PathBuf> = self.selection.iter().filter(|p| self.lookup.contains_key(*p)).cloned().collect();
-            self.set_selection(keep);
-            self.sync_tag_registry();
-            self.recompute_view();
-            self.status = format!("{}  —  {} item(s)", self.breadcrumb(), self.view.len());
-            self.emit(Event::ScanFinished);
+            pane.materials = mats;
+            pane.assets = assets;
+            pane.scanning = false;
+            pane.size_cache.clear();
+            pane.rebuild_lookup();
+            let keep: Vec<PathBuf> = pane.selection.iter().filter(|p| pane.lookup.contains_key(*p)).cloned().collect();
+            self.set_selection(&exp, keep);
+            self.sync_tag_registry(&exp);
+            self.recompute_view(&exp);
+            let shown = self.panes.get(&exp).map_or(0, |p| p.view.len());
+            self.status = format!("{}  —  {shown} item(s)", self.breadcrumb(&exp));
+            self.emit(Event::ScanFinished(exp));
         }
         if self.job.as_ref().is_some_and(|j| j.handle.is_finished()) {
             let job = self.job.take().expect("checked above");
@@ -462,32 +826,20 @@ impl Host {
         }
     }
 
-    fn rebuild_lookup(&mut self) {
-        self.lookup.clear();
-        for (i, m) in self.materials.iter().enumerate() {
-            self.lookup.insert(m.path.clone(), ItemRef::Material(i));
-            for (j, a) in m.maps.iter().enumerate() {
-                self.lookup.insert(a.path.clone(), ItemRef::Map(i, j));
-            }
-        }
-        for (i, a) in self.assets.iter().enumerate() {
-            self.lookup.insert(a.path.clone(), ItemRef::Asset(i));
-        }
-    }
-
-    /// Register tags seen in the scan (deterministic colours, tag heads),
-    /// like the Python session's `_sync_tag_registry`.
-    fn sync_tag_registry(&mut self) {
+    /// Register tags seen in a scan (deterministic colours, tag heads), like
+    /// the Python session's `_sync_tag_registry`.
+    fn sync_tag_registry(&mut self, exp: &str) {
         let Some(root_path) = self.root.clone() else { return };
+        let Some(pane) = self.panes.get(exp) else { return };
         let mut changed = false;
-        for m in &self.materials {
+        for m in &pane.materials {
             for t in &m.meta.tags {
                 if !self.tags.contains_key(t) {
                     changed |= tags::get_or_create_tag(&root_path, &mut self.tags, t, m.preview_path.as_deref());
                 }
             }
         }
-        for a in &self.assets {
+        for a in &pane.assets {
             for t in &a.meta.tags {
                 if !self.tags.contains_key(t) {
                     let head = IMAGE_HEAD_EXTS.contains(&pyfs::ext_lower(&a.path).as_str()).then_some(a.path.as_path());
@@ -495,7 +847,7 @@ impl Host {
                 }
             }
         }
-        if let Some(loc) = &self.location {
+        if let Some(loc) = &pane.location {
             for t in &loc.node.default_tags {
                 if !self.tags.contains_key(t) {
                     changed |= tags::get_or_create_tag(&root_path, &mut self.tags, t, None);
@@ -509,88 +861,176 @@ impl Host {
 
     // ── View (filter / search / sort) ───────────────────────────────────────
 
-    fn recompute_view(&mut self) {
-        let cache = &mut self.size_cache;
+    /// The filter state wired into an Explorer, if any.
+    pub fn filter_for(&self, exp: &str) -> Option<&FilterState> {
+        self.edges.iter().filter(|(_, d, p)| d == exp && *p == Port::Filter).find_map(|(s, _, _)| self.filters.get(s))
+    }
+
+    pub fn filter_state(&self, filter: &str) -> Option<&FilterState> {
+        self.filters.get(filter)
+    }
+
+    pub fn filter_state_mut(&mut self, filter: &str) -> Option<&mut FilterState> {
+        self.filters.get_mut(filter)
+    }
+
+    /// A Filter instance changed: re-filter the Explorers it feeds.
+    pub fn apply_filter(&mut self, filter: &str) {
+        for exp in self.targets_of(filter, Port::Filter) {
+            self.apply_view(&exp);
+        }
+    }
+
+    fn recompute_view(&mut self, exp: &str) {
+        let filter = self.filter_for(exp).cloned().unwrap_or_default();
+        let Some(pane) = self.panes.get_mut(exp) else { return };
+        let cache = &mut pane.size_cache;
         let mut size_of = |p: &Path| -> u64 {
             *cache.entry(p.to_path_buf()).or_insert_with(|| fs::metadata(p).map(|m| m.len()).unwrap_or(0))
         };
-        self.view = filter::apply(
-            &self.materials,
-            &self.assets,
-            &self.filter,
-            &self.search,
-            self.sort,
-            self.latest_only,
+        pane.view = filter::apply(
+            &pane.materials,
+            &pane.assets,
+            &filter,
+            &pane.search,
+            pane.sort,
+            pane.latest_only,
             &mut size_of,
         );
     }
 
-    /// Re-apply filters/search/sort to the current scan results.
-    pub fn apply_view(&mut self) {
-        self.recompute_view();
-        self.emit(Event::ViewChanged);
+    /// Re-apply filters/search/sort to an Explorer's scan results.
+    pub fn apply_view(&mut self, exp: &str) {
+        if self.panes.contains_key(exp) {
+            self.recompute_view(exp);
+            self.emit(Event::ViewChanged(exp.to_string()));
+        }
     }
 
-    // ── Items / selection ───────────────────────────────────────────────────
-
-    pub fn item_ref(&self, path: &Path) -> Option<ItemRef> {
-        self.lookup.get(path).copied()
+    fn recompute_all_views(&mut self) {
+        let keys: Vec<String> = self.panes.keys().cloned().collect();
+        for exp in keys {
+            self.apply_view(&exp);
+        }
     }
 
-    pub fn item(&self, path: &Path) -> Option<Item<'_>> {
-        Some(match self.item_ref(path)? {
-            ItemRef::Material(i) => Item::Material(&self.materials[i]),
-            ItemRef::Map(i, j) => Item::Asset(&self.materials[i].maps[j]),
-            ItemRef::Asset(i) => Item::Asset(&self.assets[i]),
-        })
-    }
+    // ── Selection ───────────────────────────────────────────────────────────
 
-    pub fn selection(&self) -> &[PathBuf] {
-        &self.selection
-    }
-
-    pub fn is_selected(&self, path: &Path) -> bool {
-        self.selected.contains(path)
-    }
-
-    pub fn set_selection(&mut self, paths: Vec<PathBuf>) {
-        if paths == self.selection {
+    pub fn set_selection(&mut self, exp: &str, paths: Vec<PathBuf>) {
+        let Some(pane) = self.panes.get_mut(exp) else { return };
+        if paths == pane.selection {
             return;
         }
-        self.selected = paths.iter().cloned().collect();
-        self.selection = paths;
-        self.emit(Event::SelectionChanged);
+        pane.selected = paths.iter().cloned().collect();
+        pane.selection = paths;
+        if !pane.selection.is_empty() {
+            self.last_selection = Some(exp.to_string());
+        }
+        self.emit(Event::SelectionChanged(exp.to_string()));
+    }
+
+    // ── Collection tray ─────────────────────────────────────────────────────
+
+    fn add_to_tray(&mut self, items: Vec<Owned>) {
+        let mut added = 0;
+        for item in items {
+            let dup = self.tray.iter().any(|c| c.is_material() == item.is_material() && c.path() == item.path());
+            if !dup {
+                self.tray.push(item);
+                added += 1;
+            }
+        }
+        if added > 0 {
+            self.notify(format!("Added {} to the collection", crate::util::plural(added, "item", "items")));
+        }
+    }
+
+    fn selected_items(&self, exp: &str) -> Vec<Owned> {
+        self.panes.get(exp).map(|p| p.selection.iter().filter_map(|s| p.owned(s)).collect()).unwrap_or_default()
+    }
+
+    /// Explorer context menu → Add to Collection.
+    pub fn collect_from(&mut self, exp: &str) {
+        let items = self.selected_items(exp);
+        self.add_to_tray(items);
+    }
+
+    /// A Collection panel's "Add Selection": the selection of the Explorers
+    /// wired into it, else the most recent selection anywhere (Python's
+    /// `_add_selection_to_collection`).
+    pub fn collect_for(&mut self, panel: &str) {
+        let wired: Vec<String> = self
+            .edges
+            .iter()
+            .filter(|(_, d, p)| d == panel && *p == Port::Collect)
+            .map(|(s, _, _)| s.clone())
+            .collect();
+        let mut items: Vec<Owned> = wired.iter().flat_map(|e| self.selected_items(e)).collect();
+        if items.is_empty()
+            && let Some(last) = self.last_selection.clone()
+        {
+            items = self.selected_items(&last);
+        }
+        self.add_to_tray(items);
+    }
+
+    /// Something to add with "Add Selection".
+    pub fn can_collect_for(&self, panel: &str) -> bool {
+        let wired_has = self.edges.iter().any(|(s, d, p)| {
+            d == panel && *p == Port::Collect && self.panes.get(s).is_some_and(|p| !p.selection.is_empty())
+        });
+        wired_has
+            || self.last_selection.as_ref().and_then(|e| self.panes.get(e)).is_some_and(|p| !p.selection.is_empty())
     }
 
     // ── Metadata editing ────────────────────────────────────────────────────
 
-    /// Edit an asset's sidecar (loose file or map inside a material).
+    /// Edit an asset's sidecar (loose file or map inside a material); every
+    /// Explorer showing the file gets the new metadata.
     pub fn edit_asset_meta(&mut self, path: &Path, edit: impl FnOnce(&mut AssetMeta)) -> Result<(), String> {
-        let asset = match self.item_ref(path) {
-            Some(ItemRef::Map(i, j)) => &mut self.materials[i].maps[j],
-            Some(ItemRef::Asset(i)) => &mut self.assets[i],
-            _ => return Err("not an asset of the current folder".into()),
-        };
+        let exp = self
+            .panes
+            .iter()
+            .find(|(_, p)| matches!(p.item_ref(path), Some(ItemRef::Map(..) | ItemRef::Asset(_))))
+            .map(|(k, _)| k.clone())
+            .ok_or("not an asset of an open folder")?;
+        let asset = self.panes.get_mut(&exp).and_then(|p| p.asset_mut(path)).expect("found above");
         edit(&mut asset.meta);
         meta::write_asset_meta(path, &asset.meta).map_err(|e| format!("Saving metadata failed: {e}"))?;
         asset.has_json = true;
-        let tags = asset.meta.tags.clone();
-        self.after_meta_edit(path, &tags, IMAGE_HEAD_EXTS.contains(&pyfs::ext_lower(path).as_str()).then_some(path));
+        let updated = asset.meta.clone();
+        for pane in self.panes.values_mut() {
+            if let Some(a) = pane.asset_mut(path) {
+                a.meta = updated.clone();
+                a.has_json = true;
+            }
+        }
+        let head = IMAGE_HEAD_EXTS.contains(&pyfs::ext_lower(path).as_str()).then_some(path);
+        self.after_meta_edit(path, &updated.tags, head);
         Ok(())
     }
 
     /// Edit a material / model folder's sidecar.
     pub fn edit_material_meta(&mut self, path: &Path, edit: impl FnOnce(&mut MaterialMeta)) -> Result<(), String> {
-        let Some(ItemRef::Material(i)) = self.item_ref(path) else {
-            return Err("not a material of the current folder".into());
-        };
-        let mat = &mut self.materials[i];
+        let exp = self
+            .panes
+            .iter()
+            .find(|(_, p)| matches!(p.item_ref(path), Some(ItemRef::Material(_))))
+            .map(|(k, _)| k.clone())
+            .ok_or("not a material of an open folder")?;
+        let mat = self.panes.get_mut(&exp).and_then(|p| p.material_mut(path)).expect("found above");
         edit(&mut mat.meta);
         meta::write_material_meta(path, &mat.meta).map_err(|e| format!("Saving metadata failed: {e}"))?;
         mat.has_json = true;
-        let tags = mat.meta.tags.clone();
+        let updated = mat.meta.clone();
         let head = mat.preview_path.clone();
-        self.after_meta_edit(path, &tags, head.as_deref());
+        for pane in self.panes.values_mut() {
+            if let Some(m) = pane.material_mut(path) {
+                m.meta = updated.clone();
+                m.has_json = true;
+            }
+        }
+        self.after_meta_edit(path, &updated.tags, head.as_deref());
         Ok(())
     }
 
@@ -604,7 +1044,7 @@ impl Host {
                 let _ = tags::save_tag_registry(&root_path, &self.tags);
             }
         }
-        self.apply_view();
+        self.recompute_all_views();
         self.emit(Event::MetadataEdited(path.to_path_buf()));
     }
 
@@ -758,10 +1198,7 @@ impl Host {
         }
         let msg = self.status.clone();
         self.notify(msg);
-        self.reload_library_tree();
-        self.reload_project_tree();
-        self.rescan();
-        self.emit(Event::LibraryChanged);
+        self.full_refresh();
     }
 
     /// "Copy as half resolution": write `target` copies of a material's maps.
@@ -807,23 +1244,27 @@ impl Host {
         });
     }
 
-    /// Remove `tag` from every material/asset of the open folder and from
-    /// the registry (the Python app's "Delete tag" did the same).
+    /// Remove `tag` from every item open in any Explorer and from the
+    /// registry (the Python app's "Delete tag" did the same for its view).
     pub fn delete_tag(&mut self, tag: &str) {
+        let mut written: HashSet<PathBuf> = HashSet::new();
         let mut failed = 0;
-        let mut changed = 0;
-        for m in &mut self.materials {
-            if let Some(pos) = m.meta.tags.iter().position(|t| t == tag) {
-                m.meta.tags.remove(pos);
-                changed += 1;
-                failed += usize::from(meta::write_material_meta(&m.path, &m.meta).is_err());
+        for pane in self.panes.values_mut() {
+            for m in &mut pane.materials {
+                if let Some(pos) = m.meta.tags.iter().position(|t| t == tag) {
+                    m.meta.tags.remove(pos);
+                    if written.insert(m.path.clone()) {
+                        failed += usize::from(meta::write_material_meta(&m.path, &m.meta).is_err());
+                    }
+                }
             }
-        }
-        for a in &mut self.assets {
-            if let Some(pos) = a.meta.tags.iter().position(|t| t == tag) {
-                a.meta.tags.remove(pos);
-                changed += 1;
-                failed += usize::from(meta::write_asset_meta(&a.path, &a.meta).is_err());
+            for a in &mut pane.assets {
+                if let Some(pos) = a.meta.tags.iter().position(|t| t == tag) {
+                    a.meta.tags.remove(pos);
+                    if written.insert(a.path.clone()) {
+                        failed += usize::from(meta::write_asset_meta(&a.path, &a.meta).is_err());
+                    }
+                }
             }
         }
         if let Some(root_path) = self.root.clone()
@@ -831,7 +1272,10 @@ impl Host {
         {
             let _ = tags::save_tag_registry(&root_path, &self.tags);
         }
-        self.filter.tags.retain(|t| t != tag);
+        for f in self.filters.values_mut() {
+            f.tags.retain(|t| t != tag);
+        }
+        let changed = written.len();
         self.status = if failed > 0 {
             format!("Removed “{tag}” from {changed} item(s); {failed} sidecar(s) could not be written")
         } else {
@@ -839,7 +1283,7 @@ impl Host {
         };
         let msg = self.status.clone();
         self.notify(msg);
-        self.apply_view();
+        self.recompute_all_views();
         self.emit(Event::TagsChanged);
     }
 
@@ -886,4 +1330,75 @@ fn generate_previews(files: &[PathBuf]) {
             });
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn host() -> Host {
+        Host::new(&egui::Context::default(), AppSettings::default())
+    }
+
+    #[test]
+    fn first_instances_are_wired_and_duplicates_are_not() {
+        let mut h = host();
+        for k in ["library", "projects", "filter", "explorer", "inspector", "synapse", "collection"] {
+            h.register_panel(k);
+        }
+        assert!(h.has_edge("library", "explorer", Port::Address));
+        assert!(h.has_edge("projects", "explorer", Port::Address));
+        assert!(h.has_edge("filter", "explorer", Port::Filter));
+        assert!(h.has_edge("explorer", "inspector", Port::Select));
+        assert!(h.has_edge("explorer", "synapse", Port::Items));
+        assert!(h.has_edge("explorer", "collection", Port::Collect));
+        assert_eq!(h.explorer_for("inspector"), Some("explorer"));
+
+        h.register_panel("explorer#2");
+        h.register_panel("inspector#2");
+        assert!(h.pane("explorer#2").is_some());
+        assert!(!h.edges().iter().any(|(s, d, _)| s.contains('#') || d.contains('#')));
+        assert_eq!(h.explorer_for("inspector#2"), None);
+
+        h.set_edge("explorer#2", "inspector#2", Port::Select, true);
+        assert_eq!(h.explorer_for("inspector#2"), Some("explorer#2"));
+        h.unregister_panel("explorer#2");
+        assert!(h.pane("explorer#2").is_none());
+        assert_eq!(h.explorer_for("inspector#2"), None);
+    }
+
+    #[test]
+    fn restored_edges_are_validated() {
+        let mut h = host();
+        for k in ["library", "explorer", "inspector"] {
+            h.register_panel(k);
+        }
+        h.set_edges(vec![
+            ("library".into(), "explorer".into(), Port::Address),
+            ("explorer".into(), "inspector".into(), Port::Select),
+            ("explorer".into(), "inspector".into(), Port::Items), // wrong port for the kinds
+            ("library".into(), "explorer#9".into(), Port::Address), // instance gone
+        ]);
+        assert_eq!(h.edges().len(), 2);
+    }
+
+    #[test]
+    fn source_selection_drives_only_wired_explorers() {
+        let mut h = host();
+        let tmp = tempfile::TempDir::new().unwrap();
+        h.root = Some(tmp.path().to_path_buf());
+        for k in ["library", "explorer", "explorer#2"] {
+            h.register_panel(k);
+        }
+        let node = folder_model::build_folder_tree(tmp.path(), false);
+        h.select_source("library", node.clone(), Source::Library);
+        assert!(h.pane("explorer").unwrap().location.is_some());
+        assert!(h.pane("explorer#2").unwrap().location.is_none());
+        // Wiring the duplicate shows the source's current folder at once.
+        h.set_edge("library", "explorer#2", Port::Address, true);
+        assert!(h.pane("explorer#2").unwrap().location.is_some());
+        // …and unwiring its only source empties it.
+        h.set_edge("library", "explorer#2", Port::Address, false);
+        assert!(h.pane("explorer#2").unwrap().location.is_none());
+    }
 }

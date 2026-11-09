@@ -25,9 +25,23 @@ fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgb(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()))
 }
 
+/// Python's `theme._blend`: move `a` toward `b` by `t` (0 = a, 1 = b),
+/// truncating each channel like `int()`.
+pub fn blend(a: Color32, b: Color32, t: f32) -> Color32 {
+    let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t) as u8;
+    Color32::from_rgb(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()))
+}
+
+/// The bold variant of the UI font (Segoe UI Bold by default).
+pub fn bold(size: f32) -> egui::FontId {
+    egui::FontId::new(size, FontFamily::Name("bold".into()))
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Palette {
     pub accent: Color32,
+    /// The "Secondary" theme colour as set (text / light elements).
+    pub secondary: Color32,
     pub bg: Color32,
     pub panel: Color32,
     pub card: Color32,
@@ -48,6 +62,7 @@ impl Palette {
         let bg = parse_hex(&s.bg_color).unwrap_or(Color32::from_rgb(0x17, 0x1E, 0x1B));
         Self {
             accent,
+            secondary: text,
             bg,
             panel: mix(bg, Color32::WHITE, 0.035),
             card: mix(bg, Color32::WHITE, 0.06),
@@ -101,6 +116,17 @@ fn font_files(family: &str) -> &'static [&'static str] {
     }
 }
 
+fn bold_files(family: &str) -> &'static [&'static str] {
+    match family {
+        "Inter" => &["Inter-Bold.ttf"],
+        "Noto Sans" => &["NotoSans-Bold.ttf"],
+        "Consolas" => &["consolab.ttf"],
+        "Roboto" => &["Roboto-Bold.ttf"],
+        "Arial" => &["arialbd.ttf"],
+        _ => &["segoeuib.ttf"],
+    }
+}
+
 fn system_font(file: &str) -> Option<Vec<u8>> {
     let mut dirs = Vec::new();
     if let Ok(w) = std::env::var("WINDIR") {
@@ -140,6 +166,17 @@ pub fn install_fonts(ctx: &egui::Context, family: &str, size: i64) {
         }
         list.extend(fallback.iter().cloned());
     }
+    // "bold": the family's bold face, falling back like the regular one.
+    let mut bold_list = Vec::new();
+    let bold = bold_files(family).iter().find_map(|f| system_font(f)).or_else(|| system_font("segoeuib.ttf"));
+    if let Some(bytes) = bold {
+        fonts.font_data.insert("ui-bold".into(), Arc::new(FontData::from_owned(bytes)));
+        bold_list.push("ui-bold".to_string());
+    }
+    if let Some(list) = fonts.families.get(&FontFamily::Proportional) {
+        bold_list.extend(list.iter().cloned());
+    }
+    fonts.families.insert(FontFamily::Name("bold".into()), bold_list);
     if let Some(list) = fonts.families.get_mut(&FontFamily::Monospace) {
         list.extend(fallback);
     }

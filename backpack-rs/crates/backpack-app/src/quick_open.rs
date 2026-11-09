@@ -48,6 +48,10 @@ fn folder_entries(host: &Host) -> Vec<(String, PathBuf)> {
 }
 
 impl QuickOpen {
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
     pub fn toggle(&mut self, host: &Host) {
         if self.open {
             self.open = false;
@@ -80,7 +84,7 @@ impl QuickOpen {
         scored.into_iter().take(MAX_RESULTS).map(|(_, e)| e).collect()
     }
 
-    /// Draw the palette if open; navigates the Explorer on a pick.
+    /// Draw the palette if open; navigates the active Explorer on a pick.
     pub fn show(&mut self, ctx: &egui::Context, host: &mut Host) {
         if !self.open {
             return;
@@ -132,7 +136,9 @@ impl QuickOpen {
             });
         });
         if let Some(path) = chosen {
-            host.open_folder_path(&path);
+            // In the Explorer the user worked in last.
+            let exp = host.active_explorer.clone();
+            host.navigate(&exp, &path);
             self.open = false;
         } else if modal.should_close() {
             self.open = false;

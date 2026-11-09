@@ -25,7 +25,8 @@ pub fn thumb_card(
     size: Vec2,
 ) -> egui::Response {
     let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-    let resp = ui.interact(rect, egui::Id::new(("thumb-card", key)), Sense::click());
+    // Relative to the panel's id: several Collection panels show the same items.
+    let resp = ui.interact(rect, ui.id().with(("thumb-card", key)), Sense::click());
     let painter = ui.painter().clone();
     let bg = if selected {
         pal.accent_bg

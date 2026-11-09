@@ -7,7 +7,7 @@ Explorer is the host, and every other panel is an extension plugged into it.**
 It reads and writes exactly the same library files as the Python app, so both
 can be used on the same `BACKPACK` drive.
 
-> Status: phase 1 on branch `rust-rewrite`. The Python app stays the reference
+> Status: on branch `rust-rewrite`. The Python app stays the reference
 > until the Rust app reaches feature parity (see [Not ported yet](#not-ported-yet)).
 
 ---
@@ -41,8 +41,8 @@ restores the last folder and project, and remembers the panel layout.
 
 ```
             ┌────────────── Host (shared state & services) ──────────────┐
-            │ library/project trees · open folder · scan results         │
-            │ filter/search/sort · selection · tags · thumbnails · jobs   │
+            │ trees · Explorer panes (folder, scan, view, selection)     │
+            │ wiring · filter states · tags · thumbnails · jobs · tray    │
             └───────▲───────────────────────▲──────────────────▲──────────┘
                     │ read / write           │                  │
    ┌────────────────┴───┐   events   ┌───────┴──────┐   ┌───────┴──────┐
@@ -52,15 +52,44 @@ restores the last folder and project, and remembers the panel layout.
      Synapse · Collection (below)    └──────────────┘   └──────────────┘
 ```
 
-* **Host** (`host.rs`) owns everything shared: the trees, the open folder and
-  its scan results, the filtered view, selection, tag registry, the async
-  thumbnail cache and background jobs (Refresh, Import).
-* **Explorer** (`explorer.rs`) shows the open folder as a virtualised grid or
-  list; materials expand in place to show their maps.
+* **Host** (`host.rs`) owns everything shared: the trees, one **pane** per
+  Explorer instance (its folder, scan results, filtered view, search/sort and
+  selection), the **wiring** between panel instances, each Filter's state,
+  the tag registry, the Collection tray, the async thumbnail cache and
+  background jobs (Refresh, Import, …).
+* **Explorer** (`explorer.rs`) shows its folder as a virtualised grid or
+  list; materials expand in place to show their maps. The first Explorer is
+  the dock's centre and can't be closed.
 * **Extensions** (`ext/*.rs`) are dock tabs. They read/write the host and
-  react to **events** (`event.rs`): `FolderOpened`, `ScanFinished`,
-  `ViewChanged`, `SelectionChanged`, `MetadataEdited`, `ImportRequested`,
-  `LibraryChanged`, … Panels never call each other directly.
+  react to **events** (`event.rs`): `FolderOpened(explorer)`,
+  `ScanFinished(explorer)`, `SelectionChanged(explorer)`, `MetadataEdited`,
+  `WiringChanged`, … Panels never call each other directly.
+
+### Panel instances and wiring
+
+Every panel kind can be opened more than once — the **+** at the end of each
+tab bar, or **View → New panel**. The first instance of a kind has the kind as
+its key (`inspector`), duplicates are `inspector#2`, … and show as
+"Inspector 2". As in the Python app, data flows along **wires** between
+instances (`wiring.rs`):
+
+| From | Into | Port | Meaning |
+|---|---|---|---|
+| Library, Projects | Explorer | `address` | which folder the Explorer shows |
+| Filter | Explorer | `filter` | tag / resolution / complete-set filter |
+| Explorer | Inspector, 3D View, Houdini | `select` | the selection they follow |
+| Explorer | Synapse | `items` | what the graph shows |
+| Explorer | Collection | `collect` | what *Add Selection* takes |
+| Explorer | Importer | `target` | the default destination |
+
+The first instances are wired together, so one of each works out of the box;
+duplicates start unwired and independent. Press **Tab** (or View → Panel
+wiring…) to see the panels as nodes over the live layout: left-drag from a
+panel's output (bottom of its tab) to another's input (top) to connect — the
+wire snaps to ports nearby — right-drag across wires to cut them, or
+right-click one. Tab / Esc closes. Panels, layout and wiring are restored on
+the next launch when *Keep panels after close* is on; closing a duplicate's
+tab discards it.
 
 ### Adding an extension
 
@@ -68,17 +97,21 @@ restores the last folder and project, and remembers the panel layout.
 
    ```rust
    pub trait Extension {
-       fn id(&self) -> &'static str;                     // stable: layout + View menu
-       fn title(&self, host: &Host) -> String;            // tab title
-       fn default_slot(&self) -> Slot;                    // Left / LeftBottom / Right / RightBottom / Bottom
-       fn ui(&mut self, ui: &mut egui::Ui, host: &mut Host);
-       fn on_event(&mut self, event: &Event, host: &mut Host) {}
+       fn kind(&self) -> &'static str;                    // stable: layout, View menu, instance keys
+       fn title(&self, host: &Host, me: &str) -> String;  // tab title
+       fn default_slot(&self) -> Slot;                    // Center / Left / LeftBottom / Right / RightBottom / Bottom
+       fn ui(&mut self, ui: &mut egui::Ui, host: &mut Host, me: &str);
+       fn on_event(&mut self, event: &Event, host: &mut Host, me: &str) {}
    }
    ```
 
-2. Add it to `extension::builtin()`. That's all — it gets a tab in the default
-   layout (and is added to existing saved layouts the first time it appears),
-   an entry in the **View** menu, and every event.
+   `me` is the instance key; `host.explorer_for(me)` / `host.pane_for(me)`
+   give the Explorer wired into it.
+
+2. Add it to `extension::create()` and `KINDS` (and, if it takes input,
+   a row to `wiring::LINKS`). That's all — it gets a tab in the default layout
+   (and is added to existing saved layouts the first time it appears), View
+   menu entries, the **+** popup, and every event.
 
 Built-in extensions:
 
@@ -107,9 +140,13 @@ Built-in extensions:
   on TCP 29700; connection status is polled every 3 s.
 
 The shell adds **Quick-Open** (Ctrl+K or View → Go to folder…): type part of
-a folder's path to jump there — substring matches first, then fuzzy ones.
+a folder's path to jump there — substring matches first, then fuzzy ones —
+in the Explorer you used last.
 
-The open folder **reloads by itself** when files are added, removed or
+A **loading screen** (Python's splash: icon, title, the current step and an
+accent progress strip) covers the window while the library loads, then fades.
+
+Open folders **reload by themselves** when files are added, removed or
 renamed in it (700 ms after the last change, like Python's watcher); the
 app's own sidecar / preview writes never trigger it.
 
@@ -190,6 +227,21 @@ and the incremental refresh 1.7×.
     only — the GPU/window stack would otherwise log every frame. The unused
     Python settings *debug overlay colour / line thickness* are kept in
     `settings.json` but not shown.
+16. **Wiring covers the Rust-only panels** too (3D View and Houdini follow an
+    Explorer's selection, the Importer its folder). Layout, instances and
+    wiring live in the app's own state file; the Python layout keys in
+    `settings.json` (`dock_state`, `panel_objects`, `node_edges` — QtAds data)
+    are left untouched for the Python app.
+17. **Navigation follows the wiring**: each Explorer has its own breadcrumb;
+    breadcrumbs and Synapse folder double-clicks go through that Explorer's
+    address source (Python routed its single address bar and Synapse through
+    the first Assets panel). Quick-Open and keyboard shortcuts act on the
+    Explorer used last. A metadata edit updates every Explorer showing the item.
+18. Closing a duplicate panel discards it (Python hid it and kept it in the
+    saved layout); first instances come back from the View menu.
+19. The loading screen is drawn inside the main window (Python opened a
+    separate splash window first) and waits up to 3 s for the first folder
+    scan before fading out.
 
 Kept for parity on purpose: the scanner's folder heuristics, including a quirk
 where a container is mistaken for a material when a child folder name happens
@@ -198,8 +250,7 @@ hides that container's materials. Changing it would change what both apps show.
 
 ## Not ported yet
 
-Custom title bar and the Python stylesheet's look, splash screen, multiple
-Explorer instances with panel wiring.
+Custom title bar and the Python stylesheet's look.
 
 ---
 
@@ -218,6 +269,10 @@ Moseng Backpack을 Rust로 다시 만든 버전입니다. **Explorer가 호스�
   필드 단위로 동일, Refresh 결과 사이드카가 바이트 단위로 동일, Synapse 그래프가 노드·엣지 단위로 동일,
   Houdini 전송 페이로드가 동일, 해상도 다운스케일 결과(파일·픽셀 크기)가 동일, 태그 대표 이미지 기록이 동일.
 * Ctrl+K로 폴더 바로가기(Quick-Open), 3D View 패널에서 머티리얼을 구체로 확인할 수 있습니다.
+* 모든 패널은 여러 개 열 수 있습니다(탭 바의 **+** 또는 View → New panel). **Tab** 키를 누르면 패널이
+  노드로 표시되고, 출력 포트(탭 아래)에서 입력 포트(탭 위)로 드래그해 연결하거나 오른쪽 드래그로 끊어
+  어떤 Library/Filter가 어떤 Explorer를, 어떤 Explorer가 어떤 Inspector·Synapse 등을 구동할지 정합니다.
+* 시작 시 Python과 같은 로딩 화면(아이콘·단계 설명·진행 막대)이 표시됩니다.
 * 열린 폴더의 파일이 바뀌면 0.7초 뒤 자동으로 다시 읽습니다. 설정 창은 Python과 같은 4개 탭
   (General·Project·Appearance·Advanced)이며, Advanced 탭의 *Reset Metadata…*는 확인 후
   `BACKPACK/JSON`의 사이드카를 모두 삭제합니다.

@@ -49,6 +49,8 @@ pub struct Synapse {
     pan: Option<Vec2>,
     hover: Option<usize>,
     drag: Option<usize>,
+    /// The Explorer wired into this Synapse (`items` port).
+    source: Option<String>,
 }
 
 impl Default for Synapse {
@@ -64,6 +66,7 @@ impl Default for Synapse {
             pan: None,
             hover: None,
             drag: None,
+            source: None,
         }
     }
 }
@@ -87,8 +90,15 @@ impl Lcg {
 }
 
 impl Synapse {
-    fn rebuild(&mut self, host: &Host) {
-        self.set_graph(graph::build_graph(&host.materials, &host.assets, self.show_all));
+    /// Rebuild from the Explorer wired into this Synapse (`items` port);
+    /// an unwired Synapse shows nothing, as in Python.
+    fn rebuild(&mut self, host: &Host, me: &str) {
+        let g = match host.pane_for(me) {
+            Some(p) => graph::build_graph(&p.materials, &p.assets, self.show_all),
+            None => graph::build_graph(&[], &[], self.show_all),
+        };
+        self.set_graph(g);
+        self.dirty = false;
     }
 
     fn set_graph(&mut self, g: Graph) {
@@ -276,11 +286,11 @@ impl Synapse {
 }
 
 impl Extension for Synapse {
-    fn id(&self) -> &'static str {
+    fn kind(&self) -> &'static str {
         "synapse"
     }
 
-    fn title(&self, _host: &Host) -> String {
+    fn title(&self, _host: &Host, _me: &str) -> String {
         "Synapse".into()
     }
 
@@ -288,15 +298,22 @@ impl Extension for Synapse {
         Slot::Bottom
     }
 
-    fn on_event(&mut self, event: &Event, _host: &mut Host) {
-        if matches!(event, Event::ScanFinished | Event::LibraryLoaded) {
+    fn on_event(&mut self, event: &Event, host: &mut Host, me: &str) {
+        let source = host.explorer_for(me);
+        if self.source.as_deref() != source {
+            self.source = source.map(str::to_string);
             self.dirty = true;
+        }
+        match event {
+            Event::ScanFinished(e) if self.source.as_ref() == Some(e) => self.dirty = true,
+            Event::LibraryLoaded | Event::WiringChanged => self.dirty = true,
+            _ => {}
         }
     }
 
-    fn ui(&mut self, ui: &mut Ui, host: &mut Host) {
+    fn ui(&mut self, ui: &mut Ui, host: &mut Host, me: &str) {
         if self.dirty {
-            self.rebuild(host);
+            self.rebuild(host, me);
         }
         ui.horizontal(|ui| {
             let g = &self.graph;
@@ -383,11 +400,18 @@ impl Extension for Synapse {
             if let Some(path) = node.path.clone() {
                 if resp.double_clicked() {
                     match node.kind {
-                        NodeKind::Folder => host.open_folder_path(&path),
+                        NodeKind::Folder => {
+                            if let Some(exp) = self.source.clone() {
+                                host.navigate(&exp, &path);
+                            }
+                        }
                         _ => util::open_path(&path),
                     }
-                } else if resp.clicked() && matches!(node.kind, NodeKind::Material | NodeKind::Asset) {
-                    host.set_selection(vec![path]);
+                } else if resp.clicked()
+                    && matches!(node.kind, NodeKind::Material | NodeKind::Asset)
+                    && let Some(exp) = self.source.clone()
+                {
+                    host.set_selection(&exp, vec![path]);
                 }
             }
         }

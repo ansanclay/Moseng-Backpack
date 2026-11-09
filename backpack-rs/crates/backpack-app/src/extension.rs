@@ -1,17 +1,22 @@
-//! The extension interface: every panel around the Explorer is an
-//! `Extension`, registered at compile time in [`builtin`].
+//! The extension interface: every panel — the Explorer included — is an
+//! `Extension`, created by kind in [`create`].
 //!
-//! An extension draws itself into a dock tab, reads/writes the shared
-//! [`Host`] state, and reacts to [`Event`]s. Adding a panel means adding one
-//! type here — the Explorer and the other extensions don't change.
+//! A panel kind can be opened any number of times. Each instance has a key
+//! (`"inspector"` for the first, `"inspector#2"` … for duplicates) that is
+//! passed to every call as `me`; the host's wiring tells an instance which
+//! other instances feed it (see `wiring.rs`). Adding a panel means adding
+//! one type here — nothing else changes.
 
 use crate::event::Event;
+use crate::explorer::Explorer;
 use crate::ext;
 use crate::host::Host;
 
 /// Where a panel goes in the default layout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Slot {
+    /// Beside the first Explorer (the dock's centre).
+    Center,
     Left,
     LeftBottom,
     Right,
@@ -21,30 +26,71 @@ pub enum Slot {
 }
 
 pub trait Extension {
-    /// Stable identifier (layout persistence, View menu).
-    fn id(&self) -> &'static str;
+    /// Panel kind — the key of the first instance (layout persistence, View
+    /// menu) and the prefix of duplicates' keys.
+    fn kind(&self) -> &'static str;
 
-    /// Tab title.
-    fn title(&self, host: &Host) -> String;
+    /// Tab title (the shell appends " 2", " 3" … for duplicates).
+    fn title(&self, host: &Host, me: &str) -> String;
 
     fn default_slot(&self) -> Slot;
 
-    fn ui(&mut self, ui: &mut egui::Ui, host: &mut Host);
+    fn ui(&mut self, ui: &mut egui::Ui, host: &mut Host, me: &str);
 
-    fn on_event(&mut self, _event: &Event, _host: &mut Host) {}
+    fn on_event(&mut self, _event: &Event, _host: &mut Host, _me: &str) {}
+
+    /// The Explorer's card size, remembered in the settings.
+    fn card_size(&self) -> Option<f32> {
+        None
+    }
 }
 
-/// The compile-time extension registry.
-pub fn builtin() -> Vec<Box<dyn Extension>> {
-    vec![
-        Box::new(ext::library::Library::default()),
-        Box::new(ext::projects::Projects::default()),
-        Box::new(ext::filter::Filter::default()),
-        Box::new(ext::inspector::Inspector::default()),
-        Box::new(ext::importer::Importer::default()),
-        Box::new(ext::viewer3d::Viewer3D::default()),
-        Box::new(ext::houdini::Houdini::default()),
-        Box::new(ext::collection::Collection::default()),
-        Box::new(ext::synapse::Synapse::default()),
-    ]
+/// Every panel kind, in View-menu order.
+pub const KINDS: &[&str] = &[
+    "explorer",
+    "library",
+    "projects",
+    "filter",
+    "inspector",
+    "importer",
+    "viewer3d",
+    "houdini",
+    "collection",
+    "synapse",
+];
+
+/// A new instance of `kind`.
+pub fn create(kind: &str, host: &Host) -> Option<Box<dyn Extension>> {
+    let ext: Box<dyn Extension> = match kind {
+        "explorer" => Box::new(Explorer::new(host)),
+        "library" => Box::new(ext::library::Library::default()),
+        "projects" => Box::new(ext::projects::Projects::default()),
+        "filter" => Box::new(ext::filter::Filter::default()),
+        "inspector" => Box::new(ext::inspector::Inspector::default()),
+        "importer" => Box::new(ext::importer::Importer::default()),
+        "viewer3d" => Box::new(ext::viewer3d::Viewer3D::default()),
+        "houdini" => Box::new(ext::houdini::Houdini::default()),
+        "collection" => Box::new(ext::collection::Collection::default()),
+        "synapse" => Box::new(ext::synapse::Synapse::default()),
+        _ => return None,
+    };
+    debug_assert_eq!(ext.kind(), kind, "registry entry and extension disagree");
+    Some(ext)
+}
+
+/// Menu name of a kind.
+pub fn kind_title(kind: &str) -> &'static str {
+    match kind {
+        "explorer" => "Explorer",
+        "library" => "Library",
+        "projects" => "Projects",
+        "filter" => "Filter",
+        "inspector" => "Inspector",
+        "importer" => "Importer",
+        "viewer3d" => "3D View",
+        "houdini" => "Houdini",
+        "collection" => "Collection",
+        "synapse" => "Synapse",
+        _ => "Panel",
+    }
 }

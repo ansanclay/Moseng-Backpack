@@ -21,10 +21,12 @@ pub struct Importer {
     subfolder: String,
 }
 
-/// A sensible destination: the open folder if it can hold files, else the
-/// first library folder whose scan mode matches the detected kind.
-fn default_dest(host: &Host, kind: ImportKind) -> Option<PathBuf> {
-    if let Some(loc) = host.location.as_ref().filter(|l| l.node.scan_mode != ScanMode::None) {
+/// A sensible destination: the folder open in the Explorer wired into this
+/// Importer (`target` port) if it can hold files, else the first library
+/// folder whose scan mode matches the detected kind.
+fn default_dest(host: &Host, me: &str, kind: ImportKind) -> Option<PathBuf> {
+    let open = host.pane_for(me).and_then(|p| p.location.as_ref());
+    if let Some(loc) = open.filter(|l| l.node.scan_mode != ScanMode::None) {
         return Some(loc.node.disk_path.clone());
     }
     let want = match kind {
@@ -37,7 +39,7 @@ fn default_dest(host: &Host, kind: ImportKind) -> Option<PathBuf> {
 }
 
 impl Importer {
-    fn set_sources(&mut self, paths: Vec<PathBuf>, host: &Host) {
+    fn set_sources(&mut self, paths: Vec<PathBuf>, host: &Host, me: &str) {
         let mut sources = self.plan.take().map(|p| p.sources).unwrap_or_default();
         for p in paths {
             if !sources.contains(&p) {
@@ -47,7 +49,7 @@ impl Importer {
         let plan = import::plan_import(&sources);
         let kind = plan.auto_kind;
         if self.dest.is_none() {
-            self.dest = default_dest(host, kind);
+            self.dest = default_dest(host, me, kind);
         }
         self.kind = Some(kind);
         self.plan = Some(plan);
@@ -60,11 +62,11 @@ impl Importer {
 }
 
 impl Extension for Importer {
-    fn id(&self) -> &'static str {
+    fn kind(&self) -> &'static str {
         "importer"
     }
 
-    fn title(&self, _host: &Host) -> String {
+    fn title(&self, _host: &Host, _me: &str) -> String {
         match &self.plan {
             Some(p) => format!("Import ({})", p.files.len()),
             None => "Import".into(),
@@ -75,31 +77,35 @@ impl Extension for Importer {
         Slot::Right
     }
 
-    fn on_event(&mut self, event: &Event, host: &mut Host) {
+    fn on_event(&mut self, event: &Event, host: &mut Host, me: &str) {
         match event {
-            Event::ImportRequested(paths) => {
-                self.set_sources(paths.clone(), host);
+            // Window drops go to the first Importer (it always exists).
+            Event::ImportRequested(paths) if me == "importer" => {
+                self.set_sources(paths.clone(), host, me);
                 host.emit(Event::FocusExtension("importer"));
             }
-            Event::FolderOpened if self.plan.is_none() => {
+            Event::FolderOpened(e) if self.plan.is_none() && host.explorer_for(me) == Some(e.as_str()) => {
+                self.dest = None;
+            }
+            Event::WiringChanged if self.plan.is_none() => {
                 self.dest = None;
             }
             _ => {}
         }
     }
 
-    fn ui(&mut self, ui: &mut Ui, host: &mut Host) {
+    fn ui(&mut self, ui: &mut Ui, host: &mut Host, me: &str) {
         let pal = host.palette;
         ui.horizontal(|ui| {
             if ui.button("Add files…").clicked()
                 && let Some(files) = rfd::FileDialog::new().set_title("Select files to import").pick_files()
             {
-                self.set_sources(files, host);
+                self.set_sources(files, host, me);
             }
             if ui.button("Add folder…").clicked()
                 && let Some(dir) = rfd::FileDialog::new().set_title("Select a folder to import").pick_folder()
             {
-                self.set_sources(vec![dir], host);
+                self.set_sources(vec![dir], host, me);
             }
             if self.plan.is_some() && ui.button("Clear").clicked() {
                 self.clear();
