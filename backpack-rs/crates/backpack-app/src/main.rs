@@ -9,6 +9,7 @@ mod explorer;
 mod ext;
 mod extension;
 mod host;
+mod quick_open;
 mod theme;
 mod thumbs;
 mod util;

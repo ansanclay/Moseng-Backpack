@@ -85,6 +85,7 @@ cargo test -p backpack-core --test harness <name>    # single test
 python tools/xcheck_scan.py [D:/BACKPACK]            # Python vs Rust scan diff (synthetic or a real library)
 python tools/xcheck_sync.py                          # Python vs Rust Refresh diff (sidecars byte-for-byte)
 python tools/xcheck_graph.py [D:/BACKPACK [folder]]  # Python SynapseView vs Rust graph (nodes/edges/caps)
+python tools/xcheck_downscale.py                     # Python vs Rust "copy as half resolution"
 ```
 
 - `crates/backpack-core` must stay data-compatible with `backpack/core`: same paths, sidecar bytes (`pyjson.rs` reproduces `json.dumps(indent=2)` + CRLF text mode), index schema, and scan results (`pyfs.rs` reproduces `pathlib`/`normcase` ordering). Any scanner change must keep both xcheck scripts at IDENTICAL, or be a deliberate, documented difference (README "Intentional differences").

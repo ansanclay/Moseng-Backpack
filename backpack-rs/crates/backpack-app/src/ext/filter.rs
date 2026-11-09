@@ -18,6 +18,48 @@ pub struct Filter {
     favorites: usize,
     resolutions: Vec<(String, usize)>,
     incomplete: usize,
+    /// Tag awaiting delete confirmation.
+    confirm_delete: Option<String>,
+}
+
+/// Hover card for a tag chip: its head image (if one was set) and usage.
+fn tag_tooltip(ui: &mut Ui, host: &mut Host, tag: &str, count: usize) {
+    ui.label(RichText::new(tag).strong());
+    ui.label(RichText::new(crate::util::plural(count, "item", "items")).color(host.palette.weak));
+    let head = host.tags.get(tag).filter(|i| !i.head_path.is_empty()).cloned();
+    let (Some(info), Some(root)) = (head, host.root.clone()) else {
+        ui.label(
+            RichText::new("No tag head — in the Inspector, right-click a tag → Set as tag head.")
+                .small()
+                .color(host.palette.weak),
+        );
+        return;
+    };
+    let source = root.join(&info.head_path);
+    let cache = (!info.head_preview.is_empty()).then(|| root.join(&info.head_preview));
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(160.0, 160.0), egui::Sense::hover());
+    ui.painter().rect_filled(rect, 4.0, host.palette.thumb_bg);
+    match host.thumbs.get(&source, cache.as_deref(), crate::thumbs::GRID_PX) {
+        crate::thumbs::Thumb::Ready(id, size) => {
+            let r = crate::util::fit_rect(size, rect.shrink(3.0));
+            ui.painter().image(
+                id,
+                r,
+                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                egui::Color32::WHITE,
+            );
+        }
+        _ => {
+            ui.painter().text(
+                rect.center(),
+                egui::Align2::CENTER_CENTER,
+                "…",
+                egui::FontId::proportional(16.0),
+                host.palette.weak,
+            );
+        }
+    }
+    ui.label(RichText::new(backpack_core::pyfs::file_name(&source)).small().color(host.palette.weak));
 }
 
 impl Filter {
@@ -81,7 +123,7 @@ impl Extension for Filter {
     }
 
     fn on_event(&mut self, event: &Event, host: &mut Host) {
-        if matches!(event, Event::ScanFinished | Event::MetadataEdited(_) | Event::LibraryLoaded) {
+        if matches!(event, Event::ScanFinished | Event::MetadataEdited(_) | Event::LibraryLoaded | Event::TagsChanged) {
             self.recompute(host);
         }
     }
@@ -108,10 +150,18 @@ impl Extension for Filter {
             for (tag, n) in &self.tags {
                 let active = host.filter.tags.contains(tag);
                 let color = host.tag_color(tag);
-                if chip(ui, &format!("{tag}  {n}"), color, active, pal.text).clicked() {
+                let r = chip(ui, &format!("{tag}  {n}"), color, active, pal.text);
+                if r.clicked() {
                     toggle(&mut host.filter.tags, tag);
                     changed = true;
                 }
+                r.context_menu(|ui| {
+                    if ui.button(format!("Delete tag “{tag}”…")).clicked() {
+                        self.confirm_delete = Some(tag.clone());
+                        ui.close();
+                    }
+                });
+                r.on_hover_ui(|ui| tag_tooltip(ui, host, tag, *n));
             }
             // Active tags not present in this folder stay removable.
             for tag in host.filter.tags.clone() {
@@ -154,6 +204,30 @@ impl Extension for Filter {
 
         if changed {
             host.apply_view();
+        }
+
+        if let Some(tag) = self.confirm_delete.clone() {
+            let modal = egui::Modal::new(egui::Id::new("delete-tag")).show(ui.ctx(), |ui| {
+                ui.set_width(380.0);
+                ui.label(RichText::new("Delete tag").strong());
+                ui.add_space(4.0);
+                ui.label(format!(
+                    "Remove “{tag}” from every item in the open folder and from the tag list?\n\nThis cannot be undone."
+                ));
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button(RichText::new("Delete").color(pal.danger)).clicked() {
+                        host.delete_tag(&tag);
+                        self.confirm_delete = None;
+                    }
+                    if ui.button("Cancel").clicked() {
+                        self.confirm_delete = None;
+                    }
+                });
+            });
+            if modal.should_close() {
+                self.confirm_delete = None;
+            }
         }
     }
 }

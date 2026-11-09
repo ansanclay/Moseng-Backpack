@@ -5,6 +5,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use backpack_core::downscale;
 use backpack_core::geo::{self, GeoInfo, SequenceInfo};
 use backpack_core::map_detector;
 use backpack_core::meta::{AssetMeta, MaterialMeta};
@@ -100,6 +101,14 @@ pub struct Inspector {
     bulk_tag: String,
     facts: Option<Facts>,
     message: Option<String>,
+    /// Resolution variants of the inspected material (smallest first).
+    resolutions: Vec<String>,
+    res_index: usize,
+}
+
+enum TagAction {
+    Remove(String),
+    SetHead(String),
 }
 
 impl Inspector {
@@ -108,6 +117,7 @@ impl Inspector {
         if key != self.key {
             self.new_tag.clear();
             self.message = None;
+            self.res_index = usize::MAX;
         }
         self.key = key.clone();
         self.facts = None;
@@ -118,6 +128,10 @@ impl Inspector {
             Some(Item::Material(m)) => {
                 self.notes = m.meta.notes.clone();
                 self.surface = m.meta.surface_type.clone();
+                self.resolutions = downscale::get_available_resolutions(&m.path);
+                if self.res_index >= self.resolutions.len() {
+                    self.res_index = self.resolutions.len().saturating_sub(1); // highest
+                }
                 self.facts = Some(Facts {
                     size: m.maps.iter().map(|a| file_size(&a.path)).sum(),
                     dims: m.preview_path.as_ref().and_then(dims),
@@ -127,6 +141,7 @@ impl Inspector {
             Some(Item::Asset(a)) => {
                 self.notes = a.meta.notes.clone();
                 self.surface.clear();
+                self.resolutions.clear();
                 let is_geo = geo::is_geo_cache(&a.filename);
                 self.facts = Some(Facts {
                     size: file_size(&a.path),
@@ -249,6 +264,9 @@ impl Inspector {
             if ui.button("Copy path").clicked() {
                 ui.ctx().copy_text(s.path.display().to_string());
             }
+            if s.is_material && ui.button("3D View").on_hover_text("Show the material on a lit sphere").clicked() {
+                host.emit(Event::FocusExtension("viewer3d"));
+            }
         });
 
         ui.add_space(6.0);
@@ -324,6 +342,34 @@ impl Inspector {
                     });
                 }
             });
+            if !self.resolutions.is_empty() {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Resolution").color(pal.weak));
+                    let idx = self.res_index.min(self.resolutions.len() - 1);
+                    egui::ComboBox::from_id_salt("inspector-res")
+                        .selected_text(&self.resolutions[idx])
+                        .width(60.0)
+                        .show_ui(ui, |ui| {
+                            for (i, r) in self.resolutions.iter().enumerate() {
+                                ui.selectable_value(&mut self.res_index, i, r);
+                            }
+                        });
+                    let current = self.resolutions[self.res_index.min(self.resolutions.len() - 1)].clone();
+                    let half = downscale::half_resolution(&current);
+                    let label = match half {
+                        Some(t) => format!("Copy as {t}  ({current} → {t})"),
+                        None => "Copy as Half Resolution".to_string(),
+                    };
+                    let r = ui
+                        .add_enabled(half.is_some() && !host.job_running(), egui::Button::new(label))
+                        .on_hover_text("Write half-resolution copies of the maps next to the originals");
+                    if r.clicked()
+                        && let Some(t) = half
+                    {
+                        host.start_downscale(s.path.clone(), t);
+                    }
+                });
+            }
         }
 
         ui.separator();
@@ -345,15 +391,42 @@ impl Inspector {
 
         ui.add_space(4.0);
         ui.label(RichText::new("Tags").strong());
+        let mut action: Option<TagAction> = None;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
             for t in &s.tags {
                 let color = host.tag_color(t);
-                if chip(ui, &format!("{t}  ✕"), color, false, pal.text).on_hover_text("Remove tag").clicked() {
-                    self.commit(host, &s, Change::RemoveTag(t.clone()));
+                let r = chip(ui, &format!("{t}  ✕"), color, false, pal.text)
+                    .on_hover_text("Click to remove · right-click for more");
+                if r.clicked() {
+                    action = Some(TagAction::Remove(t.clone()));
                 }
+                r.context_menu(|ui| {
+                    if ui.button("Remove tag").clicked() {
+                        action = Some(TagAction::Remove(t.clone()));
+                        ui.close();
+                    }
+                    let can_head = s.preview.is_some() && !host.job_running();
+                    if ui
+                        .add_enabled(can_head, egui::Button::new("Set as tag head"))
+                        .on_hover_text("Make this item the tag's representative image")
+                        .clicked()
+                    {
+                        action = Some(TagAction::SetHead(t.clone()));
+                        ui.close();
+                    }
+                });
             }
         });
+        match action {
+            Some(TagAction::Remove(t)) => self.commit(host, &s, Change::RemoveTag(t)),
+            Some(TagAction::SetHead(t)) => {
+                if let Some(head) = s.preview.clone() {
+                    host.set_tag_head(&t, head);
+                }
+            }
+            None => {}
+        }
         ui.horizontal(|ui| {
             let r = ui.add(
                 egui::TextEdit::singleline(&mut self.new_tag)
@@ -471,7 +544,10 @@ impl Extension for Inspector {
     }
 
     fn on_event(&mut self, event: &Event, host: &mut Host) {
-        if matches!(event, Event::SelectionChanged | Event::ScanFinished | Event::MetadataEdited(_)) {
+        if matches!(
+            event,
+            Event::SelectionChanged | Event::ScanFinished | Event::MetadataEdited(_) | Event::TagsChanged
+        ) {
             self.load(host);
         }
     }

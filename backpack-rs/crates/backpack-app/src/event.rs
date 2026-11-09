@@ -29,4 +29,6 @@ pub enum Event {
     FocusExtension(&'static str),
     /// Add the Explorer selection to the Collection tray.
     CollectSelection,
+    /// The tag registry changed (tag deleted, tag head set).
+    TagsChanged,
 }

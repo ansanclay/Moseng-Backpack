@@ -30,11 +30,12 @@ restores the last folder and project, and remembers the panel layout.
 
 | Path | What it is |
 |---|---|
-| `crates/backpack-core` | Headless library layer — a data-compatible port of `backpack/core`: scanner, PBR map detection, JSON sidecars, preview cache, SQLite index, geometry-cache probes, tag registry, settings, folder trees, filtering, import, the Synapse graph model and the Houdini bridge protocol. No UI code. |
+| `crates/backpack-core` | Headless library layer — a data-compatible port of `backpack/core`: scanner, PBR map detection, JSON sidecars, preview cache, SQLite index, geometry-cache probes, tag registry, settings, folder trees, filtering, import, resolution downscale, the Synapse graph model and the Houdini bridge protocol. No UI code. |
 | `crates/backpack-app` | The desktop app (egui / eframe + egui_dock). |
 | `tools/xcheck_scan.py` | Scans one library with both cores and diffs every field. |
 | `tools/xcheck_sync.py` | Runs Refresh (sidecars → previews → cleanup) with both cores on twin libraries and diffs the results byte-for-byte. |
 | `tools/xcheck_graph.py` | Builds the Synapse graph with the Python `SynapseView` (headless Qt) and the Rust port and diffs nodes, edges and caps. |
+| `tools/xcheck_downscale.py` | Runs "copy as half resolution" with both cores on twin folders and diffs the files created and their pixel sizes. |
 
 ## Architecture: an Explorer host with extensions
 
@@ -84,9 +85,14 @@ Built-in extensions:
 * **Library** — the BACKPACK folder tree, user sub-folders.
 * **Projects** — open / scaffold a project from the template.
 * **Filter** — tag chips with a virtual *Favorites* tag, resolution chips,
-  complete-PBR-sets switch.
+  complete-PBR-sets switch. Hovering a tag shows its head image; right-click
+  → *Delete tag…* removes it from the open folder's items and the registry.
 * **Inspector** — preview, file facts, geometry-cache info, map list,
-  favorite / rating / tags / notes editing.
+  favorite / rating / tags / notes editing; *Copy as 2K (4K → 2K)*-style
+  half-resolution copies of a material; right-click a tag → *Set as tag
+  head*; *3D View* opens the material in the 3D viewer.
+* **3D View** — the selected material on a lit sphere (albedo + normal map,
+  key/fill lights, specular highlight); drag to orbit, scroll to zoom.
 * **Importer** — drop files anywhere, detected type and PBR groups,
   destination folder.
 * **Synapse** — force-directed graph of the open folder: items link to their
@@ -99,6 +105,9 @@ Built-in extensions:
 * **Houdini** — sends the selected material (full RS material network) or
   texture (node in the active RS Material Builder) to *Backpack for Houdini*
   on TCP 29700; connection status is polled every 3 s.
+
+The shell adds **Quick-Open** (Ctrl+K or View → Go to folder…): type part of
+a folder's path to jump there — substring matches first, then fuzzy ones.
 
 ## Data compatibility with the Python app
 
@@ -122,6 +131,9 @@ How this was verified:
   real library;
 * Houdini payloads for the same material are identical (key order included),
   checked against a mock *Backpack for Houdini* server;
+* `xcheck_downscale.py` → the same files are created with the same pixel
+  sizes (TGA written as PNG, previews / untagged / too-small files skipped);
+* setting a tag head writes a registry byte-identical to Python's `set_tag_head`;
 * `settings.json` written by the Rust app is byte-identical to what Python writes.
 
 Speed: scanning that whole library is ≈ 3× faster than Python (0.6 s vs 1.7 s);
@@ -150,6 +162,14 @@ and the incremental refresh 1.7×.
    could freeze it for up to the 4 s timeout.
 9. The Collection is added to from the Explorer's context menu as well as
    from its own *Add Selection* button.
+10. **3D View** ray-casts the sphere on the CPU instead of drawing an OpenGL
+    mesh (same lights and shading; exact sphere, no GPU dependency) and reads
+    maps at ≤ 1024 px; Python uploaded the full-resolution maps.
+11. **Tag heads are shown** — hovering a tag in the Filter shows its head
+    image. Python stored heads but never displayed them.
+12. **Quick-Open** also lists the open project's folders, not only the library's.
+13. Job results (Refresh, Import, downscale, tag edits) appear in the status
+    bar for a few seconds instead of in message boxes.
 
 Kept for parity on purpose: the scanner's folder heuristics, including a quirk
 where a container is mistaken for a material when a child folder name happens
@@ -158,10 +178,9 @@ hides that container's materials. Changing it would change what both apps show.
 
 ## Not ported yet
 
-Quick-Open (Ctrl+K), the 3D material viewer, resolution downscale tools,
-tag-head management, custom title bar & themes, the filesystem watcher
-(auto-reload), splash screen, multiple Explorer instances with panel wiring,
-"Reset metadata".
+Custom title bar & full theme settings (only the accent colour is editable),
+the filesystem watcher (auto-reload), splash screen, multiple Explorer
+instances with panel wiring, "Reset metadata".
 
 ---
 
@@ -178,5 +197,6 @@ Moseng Backpack을 Rust로 다시 만든 버전입니다. **Explorer가 호스�
   기본 레이아웃 탭·View 메뉴·이벤트 수신이 자동으로 붙습니다.
 * 검증: Python 회귀 하네스 31개 전부 통과, 실제 라이브러리(파일 22,479개) 스캔 결과가 Python과
   필드 단위로 동일, Refresh 결과 사이드카가 바이트 단위로 동일, Synapse 그래프가 노드·엣지 단위로 동일,
-  Houdini 전송 페이로드가 동일.
+  Houdini 전송 페이로드가 동일, 해상도 다운스케일 결과(파일·픽셀 크기)가 동일, 태그 대표 이미지 기록이 동일.
+* Ctrl+K로 폴더 바로가기(Quick-Open), 3D View 패널에서 머티리얼을 구체로 확인할 수 있습니다.
 * Python과 의도적으로 다른 점과 아직 이식하지 않은 기능은 위 영문 섹션에 정리되어 있습니다.

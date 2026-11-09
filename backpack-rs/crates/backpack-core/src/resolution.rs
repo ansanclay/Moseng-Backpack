@@ -23,6 +23,12 @@ pub fn detect_resolution_tag(filename: &str) -> Option<String> {
     Some(caps.get(1)?.as_str().to_uppercase())
 }
 
+/// Byte range of the resolution tag in `filename` (what `detect_resolution_tag` reads).
+pub fn resolution_tag_span(filename: &str) -> Option<std::ops::Range<usize>> {
+    let caps = RES.captures(filename).ok().flatten()?;
+    caps.get(1).map(|m| m.range())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

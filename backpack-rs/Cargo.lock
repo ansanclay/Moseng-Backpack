@@ -491,6 +491,7 @@ dependencies = [
  "image",
  "log",
  "open",
+ "rayon",
  "rfd",
  "serde",
  "serde_json",

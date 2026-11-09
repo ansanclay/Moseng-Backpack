@@ -12,6 +12,7 @@ use crate::event::Event;
 use crate::explorer::Explorer;
 use crate::extension::{self, Extension, Slot};
 use crate::host::Host;
+use crate::quick_open::QuickOpen;
 use crate::theme::{self, Palette};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -42,6 +43,7 @@ pub struct BackpackApp {
     dock: DockState<Tab>,
     draft: Option<SettingsDraft>,
     window_size: Option<egui::Vec2>,
+    quick_open: QuickOpen,
 }
 
 fn default_layout(exts: &[Box<dyn Extension>]) -> DockState<Tab> {
@@ -89,7 +91,16 @@ fn place_tab(dock: &mut DockState<Tab>, exts: &[Box<dyn Extension>], id: &str) {
             .find_map(|e| dock.find_tab(&Tab::Extension(e.id().into())))
     };
     if let Some(path) = find_slot(dock, slot) {
-        dock[path.node_path()].append_tab(tab);
+        let node = &mut dock[path.node_path()];
+        match node.get_leaf_mut() {
+            // append_tab focuses the new tab; keep the one the user had in front.
+            Some(leaf) => {
+                let active = leaf.active;
+                leaf.append_tab(tab);
+                leaf.active = active;
+            }
+            None => node.append_tab(tab),
+        }
         return;
     }
     let anchor = match slot {
@@ -217,7 +228,8 @@ impl BackpackApp {
             None => default_layout(&extensions),
         };
         let explorer = Explorer::new(&host);
-        let mut app = Self { host, explorer, extensions, dock, draft: None, window_size: None };
+        let mut app =
+            Self { host, explorer, extensions, dock, draft: None, window_size: None, quick_open: QuickOpen::default() };
         app.host.init_library();
         if app.host.root.is_none() {
             app.open_settings();
@@ -315,6 +327,11 @@ impl BackpackApp {
                 }
             });
             ui.menu_button("View", |ui| {
+                if ui.button("Go to folder…    Ctrl+K").clicked() {
+                    self.quick_open.toggle(&self.host);
+                    ui.close();
+                }
+                ui.separator();
                 let entries: Vec<(&'static str, String)> =
                     self.extensions.iter().map(|e| (e.id(), e.title(&self.host))).collect();
                 for (id, title) in entries {
@@ -350,7 +367,10 @@ impl BackpackApp {
     fn status_bar(&mut self, ui: &mut Ui) {
         let weak = self.host.palette.weak;
         ui.horizontal(|ui| {
-            ui.label(RichText::new(&self.host.status).color(weak));
+            match self.host.current_notice() {
+                Some(notice) => ui.label(RichText::new(notice).color(self.host.palette.accent)),
+                None => ui.label(RichText::new(&self.host.status).color(weak)),
+            };
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if let Some(job) = &self.host.job {
                     let p = job.progress.lock().map(|p| p.clone()).unwrap_or_default();
@@ -464,6 +484,9 @@ impl eframe::App for BackpackApp {
         if !dropped.is_empty() {
             self.host.emit(Event::ImportRequested(dropped));
         }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K)) {
+            self.quick_open.toggle(&self.host);
+        }
 
         egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
@@ -479,6 +502,7 @@ impl eframe::App for BackpackApp {
                 .show_inside(ui, &mut viewer);
         });
 
+        self.quick_open.show(&ctx, &mut self.host);
         self.drop_overlay(&ctx);
         self.settings_window(&ctx);
         if self.host.request_settings {

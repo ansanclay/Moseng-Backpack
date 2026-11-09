@@ -9,8 +9,9 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use backpack_core::downscale::{self, DownscaleReport};
 use backpack_core::filter::{self, FilterState, SortMode, View};
 use backpack_core::folder_model::{self, FolderNode, ScanMode};
 use backpack_core::import::{self, ImportKind, ImportPlan, ImportReport};
@@ -61,8 +62,22 @@ pub struct JobProgress {
 }
 
 enum JobOutcome {
-    Refresh { created: usize, removed: usize, previews: usize, orphans: usize },
+    Refresh {
+        created: usize,
+        removed: usize,
+        previews: usize,
+        orphans: usize,
+    },
     Import(Result<ImportReport, String>),
+    Downscale {
+        target: String,
+        report: DownscaleReport,
+    },
+    /// Preview generated for a new tag head; registry updated on the UI thread.
+    TagHead {
+        tag: String,
+        head: PathBuf,
+    },
 }
 
 pub struct Job {
@@ -71,6 +86,7 @@ pub struct Job {
     handle: JoinHandle<JobOutcome>,
 }
 
+const NOTICE_TTL: Duration = Duration::from_secs(6);
 const IMAGE_HEAD_EXTS: &[&str] = &[".png", ".jpg", ".jpeg", ".bmp", ".tga", ".tif", ".tiff", ".exr", ".hdr"];
 
 pub fn now_secs() -> f64 {
@@ -101,6 +117,8 @@ pub struct Host {
     pub tags: TagRegistry,
     pub thumbs: ThumbCache,
     pub status: String,
+    /// A job result shown over `status` for a few seconds.
+    notice: Option<(String, Instant)>,
     pub scanning: bool,
     pub job: Option<Job>,
     /// Set by panels that want the Settings window opened.
@@ -138,6 +156,7 @@ impl Host {
             tags: TagRegistry::new(),
             thumbs: ThumbCache::new(ctx),
             status: String::new(),
+            notice: None,
             scanning: false,
             job: None,
             request_settings: false,
@@ -413,7 +432,7 @@ impl Host {
             let job = self.job.take().expect("checked above");
             match job.handle.join() {
                 Ok(outcome) => self.finish_job(outcome),
-                Err(_) => self.status = format!("{} failed (worker panicked)", job.title),
+                Err(_) => self.notify(format!("{} failed (worker panicked)", job.title)),
             }
         }
     }
@@ -564,6 +583,18 @@ impl Host {
         self.emit(Event::MetadataEdited(path.to_path_buf()));
     }
 
+    /// Show `msg` in the status bar for a few seconds, over scan/progress text.
+    pub fn notify(&mut self, msg: impl Into<String>) {
+        let msg = msg.into();
+        self.status = msg.clone();
+        self.notice = Some((msg, Instant::now()));
+        self.ctx.request_repaint_after(NOTICE_TTL);
+    }
+
+    pub fn current_notice(&self) -> Option<&str> {
+        self.notice.as_ref().filter(|(_, at)| at.elapsed() < NOTICE_TTL).map(|(m, _)| m.as_str())
+    }
+
     pub fn tag_color(&self, tag: &str) -> egui::Color32 {
         let hex = self
             .tags
@@ -678,11 +709,98 @@ impl Host {
             JobOutcome::Import(Err(e)) => {
                 self.status = format!("Import failed: {e}");
             }
+            JobOutcome::Downscale { target, report } => {
+                self.status = match (report.created.len(), report.errors.len()) {
+                    (0, 0) => format!("{target} textures already exist or the sources are too small"),
+                    (n, 0) => format!("Created {n} {target} texture(s)"),
+                    (n, e) => format!("Created {n} {target} texture(s); {e} failed: {}", report.errors.join("; ")),
+                };
+            }
+            JobOutcome::TagHead { tag, head } => {
+                if let Some(root_path) = self.root.clone() {
+                    tags::set_tag_head(&root_path, &mut self.tags, &tag, &head);
+                    if let Err(e) = tags::save_tag_registry(&root_path, &self.tags) {
+                        log::warn!("saving tag registry failed: {e}");
+                    }
+                    self.notify(format!("“{}” is now the head of tag “{tag}”", pyfs::file_name(&head)));
+                    self.emit(Event::TagsChanged);
+                }
+                return;
+            }
         }
+        let msg = self.status.clone();
+        self.notify(msg);
         self.reload_library_tree();
         self.reload_project_tree();
         self.rescan();
         self.emit(Event::LibraryChanged);
+    }
+
+    /// "Copy as half resolution": write `target` copies of a material's maps.
+    pub fn start_downscale(&mut self, folder: PathBuf, target: &str) {
+        if self.job_running() {
+            return;
+        }
+        let target = target.to_string();
+        self.spawn_job("Downscaling", move |progress| {
+            if let Ok(mut p) = progress.lock() {
+                p.phase = format!("to {target}");
+            }
+            let report = downscale::downscale_material(&folder, &target);
+            for f in &report.created {
+                let _ = preview::ensure_preview(f, false);
+            }
+            JobOutcome::Downscale { target, report }
+        });
+    }
+
+    /// Make `head` (a material preview or asset file) the head of `tag`; its
+    /// preview is generated first, off the UI thread.
+    pub fn set_tag_head(&mut self, tag: &str, head: PathBuf) {
+        if self.root.is_none() || self.job_running() {
+            return;
+        }
+        let tag = tag.to_string();
+        self.spawn_job("Setting tag head", move |_| {
+            let _ = preview::ensure_preview(&head, false);
+            JobOutcome::TagHead { tag, head }
+        });
+    }
+
+    /// Remove `tag` from every material/asset of the open folder and from
+    /// the registry (the Python app's "Delete tag" did the same).
+    pub fn delete_tag(&mut self, tag: &str) {
+        let mut failed = 0;
+        let mut changed = 0;
+        for m in &mut self.materials {
+            if let Some(pos) = m.meta.tags.iter().position(|t| t == tag) {
+                m.meta.tags.remove(pos);
+                changed += 1;
+                failed += usize::from(meta::write_material_meta(&m.path, &m.meta).is_err());
+            }
+        }
+        for a in &mut self.assets {
+            if let Some(pos) = a.meta.tags.iter().position(|t| t == tag) {
+                a.meta.tags.remove(pos);
+                changed += 1;
+                failed += usize::from(meta::write_asset_meta(&a.path, &a.meta).is_err());
+            }
+        }
+        if let Some(root_path) = self.root.clone()
+            && self.tags.shift_remove(tag).is_some()
+        {
+            let _ = tags::save_tag_registry(&root_path, &self.tags);
+        }
+        self.filter.tags.retain(|t| t != tag);
+        self.status = if failed > 0 {
+            format!("Removed “{tag}” from {changed} item(s); {failed} sidecar(s) could not be written")
+        } else {
+            format!("Removed “{tag}” from {changed} item(s)")
+        };
+        let msg = self.status.clone();
+        self.notify(msg);
+        self.apply_view();
+        self.emit(Event::TagsChanged);
     }
 
     /// Nodes that can receive files (everything but category containers).

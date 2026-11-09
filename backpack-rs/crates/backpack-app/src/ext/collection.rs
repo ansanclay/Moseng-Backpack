@@ -79,7 +79,7 @@ impl Collection {
             }
         }
         if added > 0 {
-            host.status = format!("Added {} to the collection", util::plural(added, "item", "items"));
+            host.notify(format!("Added {} to the collection", util::plural(added, "item", "items")));
         }
     }
 }

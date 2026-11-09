@@ -8,3 +8,4 @@ pub mod inspector;
 pub mod library;
 pub mod projects;
 pub mod synapse;
+pub mod viewer3d;
