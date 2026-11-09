@@ -109,6 +109,17 @@ Built-in extensions:
 The shell adds **Quick-Open** (Ctrl+K or View → Go to folder…): type part of
 a folder's path to jump there — substring matches first, then fuzzy ones.
 
+The open folder **reloads by itself** when files are added, removed or
+renamed in it (700 ms after the last change, like Python's watcher); the
+app's own sidecar / preview writes never trigger it.
+
+**Settings** has the Python dialog's tabs: *General* (drive, Quixel, keep
+panels), *Project* (active project, new-project template), *Appearance*
+(primary / secondary / background colours, font family and size) and
+*Advanced* (*Reset Metadata…* — deletes every sidecar under `BACKPACK/JSON`
+after confirmation — and *Debug mode*, which logs to the console and
+`~/.moseng_backpack/debug.log`).
+
 ## Data compatibility with the Python app
 
 Shared files — same paths, same format:
@@ -170,6 +181,15 @@ and the incremental refresh 1.7×.
 12. **Quick-Open** also lists the open project's folders, not only the library's.
 13. Job results (Refresh, Import, downscale, tag edits) appear in the status
     bar for a few seconds instead of in message boxes.
+14. **Auto-reload watches the open folder recursively** (changes at any
+    depth); Python watched the folder and its direct sub-folders only.
+    Changes under `JSON/`, `PREVIEWS/` and hidden entries are ignored.
+15. **Reset Metadata** runs in the background; the drive list marks drives
+    that have a `BACKPACK` folder with "(DB)" (Python looked for a legacy
+    `DATABASE` folder). Debug mode logs DEBUG lines from the app's own code
+    only — the GPU/window stack would otherwise log every frame. The unused
+    Python settings *debug overlay colour / line thickness* are kept in
+    `settings.json` but not shown.
 
 Kept for parity on purpose: the scanner's folder heuristics, including a quirk
 where a container is mistaken for a material when a child folder name happens
@@ -178,9 +198,8 @@ hides that container's materials. Changing it would change what both apps show.
 
 ## Not ported yet
 
-Custom title bar & full theme settings (only the accent colour is editable),
-the filesystem watcher (auto-reload), splash screen, multiple Explorer
-instances with panel wiring, "Reset metadata".
+Custom title bar and the Python stylesheet's look, splash screen, multiple
+Explorer instances with panel wiring.
 
 ---
 
@@ -199,4 +218,7 @@ Moseng Backpack을 Rust로 다시 만든 버전입니다. **Explorer가 호스�
   필드 단위로 동일, Refresh 결과 사이드카가 바이트 단위로 동일, Synapse 그래프가 노드·엣지 단위로 동일,
   Houdini 전송 페이로드가 동일, 해상도 다운스케일 결과(파일·픽셀 크기)가 동일, 태그 대표 이미지 기록이 동일.
 * Ctrl+K로 폴더 바로가기(Quick-Open), 3D View 패널에서 머티리얼을 구체로 확인할 수 있습니다.
+* 열린 폴더의 파일이 바뀌면 0.7초 뒤 자동으로 다시 읽습니다. 설정 창은 Python과 같은 4개 탭
+  (General·Project·Appearance·Advanced)이며, Advanced 탭의 *Reset Metadata…*는 확인 후
+  `BACKPACK/JSON`의 사이드카를 모두 삭제합니다.
 * Python과 의도적으로 다른 점과 아직 이식하지 않은 기능은 위 영문 섹션에 정리되어 있습니다.

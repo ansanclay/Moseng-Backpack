@@ -275,6 +275,26 @@ pub fn delete_material_meta(folder: &Path) {
     }
 }
 
+/// How many sidecars "Reset Metadata" would delete
+/// (Python: `sum(1 for _ in json_root.rglob("*.json"))`).
+pub fn count_metadata_files(backpack_root: &Path) -> usize {
+    pyfs::rglob_files_unsorted(&backpack_root.join(JSON_DIR_NAME))
+        .iter()
+        .filter(|p| pyfs::file_name(p).to_lowercase().ends_with(".json"))
+        .count()
+}
+
+/// "Reset Metadata" (Settings → Advanced), as in the Python app: delete the
+/// whole `BACKPACK/JSON` tree and the last-sync stamp, so tags, ratings,
+/// notes and favorites start over (the tag registry is kept). Returns the
+/// number of sidecars that were deleted.
+pub fn reset_all_metadata(backpack_root: &Path) -> usize {
+    let total = count_metadata_files(backpack_root);
+    let _ = fs::remove_dir_all(backpack_root.join(JSON_DIR_NAME));
+    let _ = fs::remove_file(backpack_root.join(".backpack_last_sync"));
+    total
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -304,6 +324,25 @@ mod tests {
             pyjson::dumps(&meta, false),
             "{\n  \"tags\": [\n    \"stone\"\n  ],\n  \"rating\": 4,\n  \"notes\": \"\",\n  \"favorite\": false,\n  \"source\": \"other\",\n  \"surface_type\": \"\",\n  \"preview_file\": \"\"\n}"
         );
+    }
+
+    #[test]
+    fn reset_deletes_sidecars_and_sync_stamp_but_keeps_tags() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root = tmp.path();
+        let deep = root.join("JSON").join("Materials").join("Rock");
+        fs::create_dir_all(&deep).unwrap();
+        fs::write(deep.join("Rock.json"), "{}").unwrap();
+        fs::write(root.join("JSON").join("noise_4K.JSON"), "{}").unwrap();
+        fs::write(root.join("JSON").join("readme.txt"), "").unwrap();
+        fs::write(root.join(".backpack_last_sync"), "1.0").unwrap();
+        fs::write(root.join(".backpack_tags.json"), "{}").unwrap();
+        assert_eq!(count_metadata_files(root), 2);
+        assert_eq!(reset_all_metadata(root), 2);
+        assert!(!root.join("JSON").exists());
+        assert!(!root.join(".backpack_last_sync").exists());
+        assert!(root.join(".backpack_tags.json").exists());
+        assert_eq!(reset_all_metadata(root), 0);
     }
 
     #[test]

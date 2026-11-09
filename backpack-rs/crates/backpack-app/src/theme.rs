@@ -86,24 +86,44 @@ impl Palette {
     }
 }
 
+/// The font choices of the Settings dialog (as in Python).
+pub const FONT_FAMILIES: &[&str] = &["Segoe UI", "Inter", "Noto Sans", "Consolas", "Roboto", "Arial"];
+
+/// Font files tried for each family, system-wide then per-user installs.
+fn font_files(family: &str) -> &'static [&'static str] {
+    match family {
+        "Inter" => &["Inter-Regular.ttf", "Inter.ttf", "InterVariable.ttf"],
+        "Noto Sans" => &["NotoSans-Regular.ttf", "NotoSans.ttf"],
+        "Consolas" => &["consola.ttf"],
+        "Roboto" => &["Roboto-Regular.ttf", "Roboto.ttf"],
+        "Arial" => &["arial.ttf"],
+        _ => &["segoeui.ttf"],
+    }
+}
+
 fn system_font(file: &str) -> Option<Vec<u8>> {
     let mut dirs = Vec::new();
     if let Ok(w) = std::env::var("WINDIR") {
         dirs.push(PathBuf::from(w).join("Fonts"));
     }
     dirs.push(PathBuf::from(r"C:\Windows\Fonts"));
+    if let Ok(local) = std::env::var("LOCALAPPDATA") {
+        dirs.push(PathBuf::from(local).join(r"Microsoft\Windows\Fonts"));
+    }
     dirs.into_iter().find_map(|d| std::fs::read(d.join(file)).ok())
 }
 
-/// Segoe UI (as the Python app), then egui's bundled fonts, then Malgun
-/// Gothic (Korean file names) and Segoe UI Symbol as fallbacks.
-pub fn install_fonts(ctx: &egui::Context) {
+/// The settings' font family (Segoe UI when it isn't installed), then egui's
+/// bundled fonts, then Malgun Gothic (Korean file names) and Segoe UI Symbol
+/// as fallbacks. `size` is in points, like Qt's `QFont(family, size)`.
+pub fn install_fonts(ctx: &egui::Context, family: &str, size: i64) {
     let mut fonts = FontDefinitions::default();
     let mut primary = Vec::new();
     let mut fallback = Vec::new();
-    if let Some(bytes) = system_font("segoeui.ttf") {
-        fonts.font_data.insert("segoe".into(), Arc::new(FontData::from_owned(bytes)));
-        primary.push("segoe".to_string());
+    let chosen = font_files(family).iter().find_map(|f| system_font(f));
+    if let Some(bytes) = chosen.or_else(|| system_font("segoeui.ttf")) {
+        fonts.font_data.insert("ui".into(), Arc::new(FontData::from_owned(bytes)));
+        primary.push("ui".to_string());
     }
     if let Some(bytes) = system_font("malgun.ttf") {
         fonts.font_data.insert("malgun".into(), Arc::new(FontData::from_owned(bytes)));
@@ -124,4 +144,18 @@ pub fn install_fonts(ctx: &egui::Context) {
         list.extend(fallback);
     }
     ctx.set_fonts(fonts);
+
+    // Qt points → pixels at 96 dpi (10 pt = 13.3 px).
+    let body = size.clamp(8, 16) as f32 * 4.0 / 3.0;
+    ctx.all_styles_mut(|style| {
+        use egui::{FontId, TextStyle};
+        style.text_styles = [
+            (TextStyle::Small, FontId::proportional(body * 0.78)),
+            (TextStyle::Body, FontId::proportional(body)),
+            (TextStyle::Button, FontId::proportional(body)),
+            (TextStyle::Heading, FontId::proportional(body * 1.45)),
+            (TextStyle::Monospace, FontId::monospace(body * 0.9)),
+        ]
+        .into();
+    });
 }

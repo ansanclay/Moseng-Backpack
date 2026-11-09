@@ -24,6 +24,7 @@ use backpack_core::{preview, pyfs, root};
 use crate::event::Event;
 use crate::theme::Palette;
 use crate::thumbs::ThumbCache;
+use crate::watcher::FolderWatcher;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
@@ -78,6 +79,9 @@ enum JobOutcome {
         tag: String,
         head: PathBuf,
     },
+    ResetMetadata {
+        removed: usize,
+    },
 }
 
 pub struct Job {
@@ -116,6 +120,8 @@ pub struct Host {
     pub include_subfolders: bool,
     pub tags: TagRegistry,
     pub thumbs: ThumbCache,
+    /// Auto-reload when the open folder changes on disk.
+    watcher: FolderWatcher,
     pub status: String,
     /// A job result shown over `status` for a few seconds.
     notice: Option<(String, Instant)>,
@@ -155,6 +161,7 @@ impl Host {
             include_subfolders: false,
             tags: TagRegistry::new(),
             thumbs: ThumbCache::new(ctx),
+            watcher: FolderWatcher::new(ctx),
             status: String::new(),
             notice: None,
             scanning: false,
@@ -227,6 +234,10 @@ impl Host {
         root::set_backpack_root(root_path.clone());
         self.thumbs.set_library_root(root_path.as_deref());
         self.thumbs.clear();
+        self.watcher.watch(&[]);
+        self.watcher.set_ignored(
+            root_path.iter().flat_map(|r| [r.join(root::JSON_DIR_NAME), r.join(root::PREVIEWS_DIR_NAME)]).collect(),
+        );
         if root_path.is_none() {
             self.library = None;
             self.tags.clear();
@@ -244,6 +255,14 @@ impl Host {
         if let Some(p) = &self.project_root {
             self.project = Some(folder_model::build_project_tree(p));
         }
+    }
+
+    /// Rebuild the folder trees and re-scan (Python's `_full_refresh`).
+    pub fn full_refresh(&mut self) {
+        self.reload_library_tree();
+        self.reload_project_tree();
+        self.rescan();
+        self.emit(Event::LibraryChanged);
     }
 
     pub fn open_project(&mut self, path: PathBuf) {
@@ -269,6 +288,7 @@ impl Host {
         let _ = self.settings.save();
         if self.location.as_ref().is_some_and(|l| l.source == Source::Project) {
             self.location = None;
+            self.watcher.watch(&[]);
             self.clear_results();
             self.emit(Event::ScanFinished);
         }
@@ -322,6 +342,7 @@ impl Host {
         }
         self.search.clear();
         self.set_selection(Vec::new());
+        self.watcher.watch(std::slice::from_ref(&node.disk_path));
         self.location = Some(Location { node, scan_root, source });
         self.start_scan();
         self.emit(Event::FolderOpened);
@@ -412,6 +433,10 @@ impl Host {
     /// Poll workers. Call once at the start of every frame.
     pub fn begin_frame(&mut self) {
         self.thumbs.begin_frame(&self.ctx);
+        // Python's `_on_dir_changed` → 700 ms timer → `_reload_current_folder`.
+        if self.watcher.poll(&self.ctx) && self.location.is_some() {
+            self.rescan();
+        }
         while let Ok((generation, (mats, assets))) = self.scan_rx.try_recv() {
             if generation != self.scan_gen {
                 continue; // stale scan of a folder we already left
@@ -716,6 +741,9 @@ impl Host {
                     (n, e) => format!("Created {n} {target} texture(s); {e} failed: {}", report.errors.join("; ")),
                 };
             }
+            JobOutcome::ResetMetadata { removed } => {
+                self.status = format!("Reset complete — {removed} metadata file(s) deleted");
+            }
             JobOutcome::TagHead { tag, head } => {
                 if let Some(root_path) = self.root.clone() {
                     tags::set_tag_head(&root_path, &mut self.tags, &tag, &head);
@@ -751,6 +779,18 @@ impl Host {
                 let _ = preview::ensure_preview(f, false);
             }
             JobOutcome::Downscale { target, report }
+        });
+    }
+
+    /// Settings → Advanced → Reset Metadata (after confirmation): delete all
+    /// sidecars, then reload everything, as Python's `_reset_metadata`.
+    pub fn start_reset_metadata(&mut self) {
+        let Some(root_path) = self.root.clone() else { return };
+        if self.job_running() {
+            return;
+        }
+        self.spawn_job("Resetting metadata", move |_| JobOutcome::ResetMetadata {
+            removed: meta::reset_all_metadata(&root_path),
         });
     }
 

@@ -12,7 +12,9 @@ use crate::event::Event;
 use crate::explorer::Explorer;
 use crate::extension::{self, Extension, Slot};
 use crate::host::Host;
+use crate::logging;
 use crate::quick_open::QuickOpen;
+use crate::settings_ui::{Outcome, SettingsWindow};
 use crate::theme::{self, Palette};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -26,22 +28,12 @@ const DOCK_KEY: &str = "dock_layout_v1";
 /// added at its default slot; panels the user closed stay closed.
 const KNOWN_KEY: &str = "known_extensions_v1";
 
-struct SettingsDraft {
-    drive: String,
-    quixel: bool,
-    accent: Color32,
-    template: String,
-    /// Drive letters present when the window opened (probing A:–Z: every
-    /// frame would stall on disconnected network drives).
-    drives: Vec<String>,
-}
-
 pub struct BackpackApp {
     host: Host,
     explorer: Explorer,
     extensions: Vec<Box<dyn Extension>>,
     dock: DockState<Tab>,
-    draft: Option<SettingsDraft>,
+    settings_window: Option<SettingsWindow>,
     window_size: Option<egui::Vec2>,
     quick_open: QuickOpen,
 }
@@ -197,12 +189,14 @@ impl TabViewer for Viewer<'_> {
 impl BackpackApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let settings = AppSettings::load();
-        theme::install_fonts(&cc.egui_ctx);
+        theme::install_fonts(&cc.egui_ctx, &settings.font_family, settings.font_size);
         let host = Host::new(&cc.egui_ctx, settings);
         host.palette.apply(&cc.egui_ctx);
         let extensions = extension::builtin();
+        // "Keep panels after close" off → the default layout every launch.
         let restored = cc
             .storage
+            .filter(|_| host.settings.keep_panels)
             .and_then(|s| eframe::get_value::<DockState<Tab>>(s, DOCK_KEY))
             .filter(|d| layout_is_valid(d, &extensions));
         let dock = match restored {
@@ -228,8 +222,15 @@ impl BackpackApp {
             None => default_layout(&extensions),
         };
         let explorer = Explorer::new(&host);
-        let mut app =
-            Self { host, explorer, extensions, dock, draft: None, window_size: None, quick_open: QuickOpen::default() };
+        let mut app = Self {
+            host,
+            explorer,
+            extensions,
+            dock,
+            settings_window: None,
+            window_size: None,
+            quick_open: QuickOpen::default(),
+        };
         app.host.init_library();
         if app.host.root.is_none() {
             app.open_settings();
@@ -238,17 +239,7 @@ impl BackpackApp {
     }
 
     fn open_settings(&mut self) {
-        let s = &self.host.settings;
-        self.draft = Some(SettingsDraft {
-            drive: s.drive_letter.clone(),
-            quixel: s.quixel_enabled,
-            accent: theme::parse_hex(&s.accent_color).unwrap_or(self.host.palette.accent),
-            template: s.project_template.join("\n"),
-            drives: ('A'..='Z')
-                .filter(|c| std::path::Path::new(&format!("{c}:\\")).exists())
-                .map(|c| c.to_string())
-                .collect(),
-        });
+        self.settings_window = Some(SettingsWindow::new(&self.host.settings));
     }
 
     fn focus_extension(&mut self, id: &str) {
@@ -388,70 +379,31 @@ impl BackpackApp {
     }
 
     fn settings_window(&mut self, ctx: &egui::Context) {
-        let Some(draft) = &mut self.draft else { return };
-        let mut open = true;
-        let mut apply = false;
-        egui::Window::new("Settings").collapsible(false).resizable(false).open(&mut open).show(ctx, |ui| {
-            egui::Grid::new("settings-grid").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-                ui.label("Library drive");
-                egui::ComboBox::from_id_salt("drive")
-                    .selected_text(if draft.drive.is_empty() {
-                        "—".to_string()
-                    } else {
-                        format!("{}:\\BACKPACK", draft.drive)
-                    })
-                    .show_ui(ui, |ui| {
-                        for letter in &draft.drives {
-                            ui.selectable_value(&mut draft.drive, letter.clone(), format!("{letter}:"));
-                        }
-                    });
-                ui.end_row();
-                ui.label("Quixel folders");
-                ui.checkbox(&mut draft.quixel, "Show Quixel/Downloaded");
-                ui.end_row();
-                ui.label("Accent colour");
-                egui::color_picker::color_edit_button_srgba(ui, &mut draft.accent, egui::color_picker::Alpha::Opaque);
-                ui.end_row();
-                ui.label("Project template");
-                ui.add(
-                    egui::TextEdit::multiline(&mut draft.template)
-                        .desired_rows(6)
-                        .hint_text("one folder per line, '/' nests"),
-                );
-                ui.end_row();
-            });
-            ui.add_space(6.0);
-            ui.label(
-                RichText::new("Shared with the Python app: ~/.moseng_backpack/settings.json")
-                    .small()
-                    .color(Color32::GRAY),
-            );
-            ui.horizontal(|ui| {
-                if ui.button("Save").clicked() {
-                    apply = true;
+        let Some(win) = &mut self.settings_window else { return };
+        match win.show(ctx, &self.host) {
+            Outcome::Open => {}
+            Outcome::Cancelled => self.settings_window = None,
+            Outcome::ResetMetadata => self.host.start_reset_metadata(),
+            Outcome::Saved => {
+                let old_drive = self.host.settings.drive_letter.clone();
+                win.apply_to(&mut self.host.settings);
+                self.settings_window = None;
+                if let Err(e) = self.host.settings.save() {
+                    self.host.notify(format!("Saving settings failed: {e}"));
                 }
-            });
-        });
-        if apply {
-            let reload = {
-                let s = &mut self.host.settings;
-                let reload = s.drive_letter != draft.drive || s.quixel_enabled != draft.quixel;
-                s.drive_letter = draft.drive.clone();
-                s.quixel_enabled = draft.quixel;
-                s.accent_color = theme::to_hex(draft.accent);
-                s.project_template =
-                    draft.template.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
-                reload
-            };
-            let _ = self.host.settings.save();
-            self.host.palette = Palette::from_settings(&self.host.settings);
-            self.host.palette.apply(ctx);
-            if reload {
-                self.host.init_library();
+                // Python's `_apply_settings`: logging, stylesheet, fonts, then
+                // reopen the library (new drive) or refresh it (same drive).
+                let s = &self.host.settings;
+                logging::configure(s.debug_mode);
+                theme::install_fonts(ctx, &s.font_family, s.font_size);
+                self.host.palette = Palette::from_settings(s);
+                self.host.palette.apply(ctx);
+                if self.host.settings.drive_letter != old_drive || self.host.root.is_none() {
+                    self.host.init_library();
+                } else {
+                    self.host.full_refresh();
+                }
             }
-            self.draft = None;
-        } else if !open {
-            self.draft = None;
         }
     }
 
