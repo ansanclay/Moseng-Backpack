@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use backpack_core::settings::AppSettings;
-use egui::{Color32, Rect, RichText, Ui};
+use egui::{Color32, Rect, RichText, Stroke, Ui};
 use egui_dock::tab_viewer::OnCloseResponse;
 use egui_dock::{DockArea, DockState, NodeIndex, NodePath, SurfaceIndex, TabViewer};
 use serde::{Deserialize, Serialize};
@@ -85,6 +85,72 @@ pub struct BackpackApp {
     dock_rect: Rect,
     splash: Option<Splash>,
     stage: Stage,
+    /// 16 px app icon for the title bar.
+    icon: Option<egui::TextureHandle>,
+    /// When the title-bar path was copied (green flash).
+    path_copied: Option<Instant>,
+}
+
+#[derive(Clone, Copy)]
+enum WindowGlyph {
+    Minimize,
+    Maximize,
+    Restore,
+    Close,
+}
+
+/// A 44 × 34 window button: transparent, `rgba(255,255,255,22)` on hover
+/// (`#c42b1c` with a white glyph for Close), glyphs drawn in `$text_mid`.
+fn window_button(ui: &mut Ui, pal: &Palette, glyph: WindowGlyph, tip: &str) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(44.0, 34.0), egui::Sense::click());
+    let close = matches!(glyph, WindowGlyph::Close);
+    let (hover, pressed) = (resp.hovered(), resp.is_pointer_button_down_on());
+    let bg = match (close, hover, pressed) {
+        (true, _, true) => Some(Color32::from_rgb(0xA8, 0x27, 0x1A)),
+        (true, true, _) => Some(Color32::from_rgb(0xC4, 0x2B, 0x1C)),
+        (false, _, true) => Some(theme::white(pal.bg, 33)),
+        (false, true, _) => Some(theme::white(pal.bg, 22)),
+        _ => None,
+    };
+    let painter = ui.painter();
+    if let Some(bg) = bg {
+        painter.rect_filled(rect, 0.0, bg);
+    }
+    let color = if close && hover {
+        Color32::WHITE
+    } else if hover {
+        pal.text
+    } else {
+        pal.text_mid
+    };
+    let stroke = Stroke::new(1.0, color);
+    let c = rect.center();
+    match glyph {
+        WindowGlyph::Minimize => {
+            painter.hline((c.x - 5.0)..=(c.x + 5.0), c.y, stroke);
+        }
+        WindowGlyph::Maximize => {
+            painter.rect_stroke(
+                egui::Rect::from_center_size(c, egui::vec2(9.0, 9.0)),
+                1.0,
+                stroke,
+                egui::StrokeKind::Inside,
+            );
+        }
+        WindowGlyph::Restore => {
+            let back = egui::Rect::from_center_size(c + egui::vec2(2.0, -2.0), egui::vec2(8.0, 8.0));
+            let front = egui::Rect::from_center_size(c + egui::vec2(-1.0, 1.0), egui::vec2(8.0, 8.0));
+            painter.rect_stroke(back, 1.0, stroke, egui::StrokeKind::Inside);
+            painter.rect_filled(front, 1.0, bg.unwrap_or(pal.bg));
+            painter.rect_stroke(front, 1.0, stroke, egui::StrokeKind::Inside);
+        }
+        WindowGlyph::Close => {
+            let d = 4.5;
+            painter.line_segment([c + egui::vec2(-d, -d), c + egui::vec2(d, d)], stroke);
+            painter.line_segment([c + egui::vec2(-d, d), c + egui::vec2(d, -d)], stroke);
+        }
+    }
+    resp.on_hover_text(tip)
 }
 
 fn slot_of(panels: &[Panel], key: &str) -> Slot {
@@ -296,6 +362,13 @@ impl BackpackApp {
             dock_rect: Rect::NOTHING,
             splash: Some(splash),
             stage: Stage::Begin,
+            icon: image::load_from_memory(crate::ICON_PNG).ok().map(|img| {
+                let img = img.resize(32, 32, image::imageops::FilterType::Lanczos3).to_rgba8();
+                let size = [img.width() as usize, img.height() as usize];
+                let color = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
+                cc.egui_ctx.load_texture("title-icon", color, egui::TextureOptions::LINEAR)
+            }),
+            path_copied: None,
         }
     }
 
@@ -486,115 +559,203 @@ impl BackpackApp {
 
     // ── Chrome ──────────────────────────────────────────────────────────────
 
-    fn menu_bar(&mut self, ui: &mut Ui) {
-        egui::MenuBar::new().ui(ui, |ui| {
-            ui.menu_button("File", |ui| {
-                if ui.button("Settings…").clicked() {
+    /// The Window menu (Python: panel toggles + Reset Layout).
+    fn window_menu(&mut self, ui: &mut Ui) {
+        ui.set_min_width(190.0);
+        if ui.button("Go to folder…    Ctrl+K").clicked() {
+            self.quick_open.toggle(&self.host);
+            ui.close();
+        }
+        if ui.button("Panel wiring…    Tab").clicked() {
+            self.overlay.toggle();
+            ui.close();
+        }
+        ui.separator();
+        for kind in KINDS.iter().filter(|k| **k != PRIMARY) {
+            let mut open = self.dock.find_tab(&Tab::of(kind)).is_some();
+            if ui.checkbox(&mut open, extension::kind_title(kind)).clicked() {
+                if open {
+                    self.focus_kind(kind);
+                } else {
+                    self.close_tab(kind);
+                }
+            }
+        }
+        ui.separator();
+        ui.menu_button("New panel", |ui| {
+            for kind in KINDS {
+                if ui.button(extension::kind_title(kind)).clicked() {
+                    let key = self.new_instance(kind);
+                    place_tab(&mut self.dock, &self.panels, &key, true);
+                    ui.close();
+                }
+            }
+        });
+        if ui.button("Reset Layout").clicked() {
+            self.reset_layout();
+            ui.close();
+        }
+    }
+
+    /// The frameless window's title bar — Python's `_build_top_bar`:
+    /// `[icon] Moseng Backpack [Window▾] [Settings] [path] … [– □ ✕]`.
+    /// Dragging an empty area moves the window, double-click maximises.
+    fn title_bar(&mut self, ui: &mut Ui) {
+        let pal = self.host.palette;
+        let ctx = ui.ctx().clone();
+        let bar = ui.max_rect();
+        let drag = ui.interact(bar, egui::Id::new("title-drag"), egui::Sense::click_and_drag());
+        let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+        if drag.drag_started_by(egui::PointerButton::Primary) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+        }
+        if drag.double_clicked() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+        }
+        ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0, pal.border));
+
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            if window_button(ui, &pal, WindowGlyph::Close, "Close").clicked() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            let (glyph, tip) =
+                if maximized { (WindowGlyph::Restore, "Restore") } else { (WindowGlyph::Maximize, "Maximize") };
+            if window_button(ui, &pal, glyph, tip).clicked() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+            }
+            if window_button(ui, &pal, WindowGlyph::Minimize, "Minimize").clicked() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                ui.add_space(8.0);
+                if let Some(icon) = &self.icon {
+                    ui.add(egui::Image::new((icon.id(), egui::vec2(16.0, 16.0))));
+                    ui.add_space(4.0);
+                }
+                ui.label(RichText::new("Moseng Backpack").font(theme::bold(12.0)).color(pal.text_mid));
+                ui.add_space(12.0);
+                let top_btn = |text: &str| {
+                    egui::Button::new(RichText::new(text).size(11.0).color(pal.text_low)).frame_when_inactive(false)
+                };
+                egui::containers::menu::MenuButton::from_button(top_btn("Window")).ui(ui, |ui| self.window_menu(ui));
+                if ui.add(top_btn("Settings")).clicked() {
                     self.open_settings();
-                    ui.close();
                 }
-                ui.separator();
-                if ui.button("Open project…").clicked() {
-                    ui.close();
-                    if let Some(dir) = rfd::FileDialog::new().set_title("Open Project Folder").pick_folder() {
-                        self.host.open_project(dir);
-                    }
-                }
-                if ui.button("Import files…").clicked() {
-                    ui.close();
-                    if let Some(files) = rfd::FileDialog::new().set_title("Select files to import").pick_files() {
-                        self.host.emit(Event::ImportRequested(files));
-                    }
-                }
-                ui.separator();
-                let can_sync = self.host.root.is_some() && !self.host.job_running();
-                if ui
-                    .add_enabled(can_sync, egui::Button::new("Refresh library"))
-                    .on_hover_text("Create missing sidecars, generate previews, remove stale previews")
-                    .clicked()
-                {
-                    self.host.start_refresh();
-                    ui.close();
-                }
-                if ui.button("Rescan folders    F5").clicked() {
-                    self.host.rescan_all();
-                    ui.close();
-                }
-                ui.separator();
-                if ui.button("Quit").clicked() {
-                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-                }
-            });
-            ui.menu_button("View", |ui| {
-                if ui.button("Go to folder…    Ctrl+K").clicked() {
-                    self.quick_open.toggle(&self.host);
-                    ui.close();
-                }
-                if ui.button("Panel wiring…    Tab").clicked() {
-                    self.overlay.toggle();
-                    ui.close();
-                }
-                ui.separator();
-                for kind in KINDS.iter().filter(|k| **k != PRIMARY) {
-                    let open = self.dock.find_tab(&Tab::of(kind)).is_some();
-                    if ui.selectable_label(open, extension::kind_title(kind)).clicked() {
-                        if open {
-                            self.close_tab(kind);
-                        } else {
-                            self.focus_kind(kind);
-                        }
-                        ui.close();
-                    }
-                }
-                ui.separator();
-                ui.menu_button("New panel", |ui| {
-                    for kind in KINDS {
-                        if ui.button(extension::kind_title(kind)).clicked() {
-                            let key = self.new_instance(kind);
-                            place_tab(&mut self.dock, &self.panels, &key, true);
-                            ui.close();
-                        }
-                    }
-                });
-                if ui.button("Reset layout").clicked() {
-                    self.reset_layout();
-                    ui.close();
-                }
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let can_sync = self.host.root.is_some() && !self.host.job_running();
-                if ui
-                    .add_enabled(can_sync, egui::Button::new("⟳ Refresh"))
-                    .on_hover_text("Sync previews and sidecars for folders changed since the last refresh")
-                    .clicked()
-                {
-                    self.host.start_refresh();
+                ui.add_space(4.0);
+                // The open folder's path; click copies it (brief green flash).
+                let exp = self.host.active_explorer.clone();
+                let path = self
+                    .host
+                    .pane(&exp)
+                    .and_then(|p| p.location.as_ref())
+                    .map(|l| l.node.disk_path.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_default();
+                let flashing = self.path_copied.is_some_and(|t| t.elapsed() < Duration::from_millis(800));
+                let color = if flashing { Color32::from_rgb(0xA0, 0xC8, 0xA0) } else { pal.slate };
+                let r = ui
+                    .add(
+                        egui::Label::new(RichText::new(&path).font(theme::mono(11.0)).color(color))
+                            .truncate()
+                            .sense(egui::Sense::click()),
+                    )
+                    .on_hover_text("Click to copy path");
+                if r.clicked() && !path.is_empty() {
+                    ctx.copy_text(path);
+                    self.path_copied = Some(Instant::now());
+                    ctx.request_repaint_after(Duration::from_millis(820));
                 }
             });
         });
     }
 
+    /// Resize from the frameless window's edges (Python's 6 px band).
+    fn edge_resize(&self, ctx: &egui::Context) {
+        if ctx.input(|i| i.viewport().maximized.unwrap_or(false)) {
+            return;
+        }
+        let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) else { return };
+        let r = ctx.content_rect();
+        let m = 6.0;
+        let (l, rt, t, b) =
+            (pos.x - r.left() <= m, r.right() - pos.x <= m, pos.y - r.top() <= m, r.bottom() - pos.y <= m);
+        use egui::viewport::ResizeDirection as D;
+        let dir = match (l, rt, t, b) {
+            (true, _, true, _) => D::NorthWest,
+            (_, true, true, _) => D::NorthEast,
+            (true, _, _, true) => D::SouthWest,
+            (_, true, _, true) => D::SouthEast,
+            (true, ..) => D::West,
+            (_, true, ..) => D::East,
+            (_, _, true, _) => D::North,
+            (_, _, _, true) => D::South,
+            _ => return,
+        };
+        ctx.set_cursor_icon(match dir {
+            D::NorthWest | D::SouthEast => egui::CursorIcon::ResizeNwSe,
+            D::NorthEast | D::SouthWest => egui::CursorIcon::ResizeNeSw,
+            D::West | D::East => egui::CursorIcon::ResizeHorizontal,
+            D::North | D::South => egui::CursorIcon::ResizeVertical,
+        });
+        if ctx.input(|i| i.pointer.primary_pressed()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(dir));
+        }
+    }
+
+    /// QStatusBar: `$text_low` 10 px mono; the 3 px sync strip sits on top.
     fn status_bar(&mut self, ui: &mut Ui) {
-        let weak = self.host.palette.weak;
-        ui.horizontal(|ui| {
-            match self.host.current_notice() {
-                Some(notice) => ui.label(RichText::new(notice).color(self.host.palette.accent)),
-                None => ui.label(RichText::new(&self.host.status).color(weak)),
+        let pal = self.host.palette;
+        let bar = ui.max_rect();
+        ui.painter().hline(bar.x_range(), bar.top() + 0.5, Stroke::new(1.0, pal.border));
+        let font = theme::mono(10.0);
+        ui.horizontal_centered(|ui| {
+            ui.add_space(12.0);
+            // Python's sync ticks: "JSON  12/300 — folder".
+            let progress = self.host.job.as_ref().and_then(|j| j.progress.lock().ok().map(|p| p.clone()));
+            match (self.host.current_notice(), progress) {
+                (Some(notice), _) => ui.label(RichText::new(notice).font(font.clone()).color(pal.primary_hover)),
+                (None, Some(p)) if p.total > 0 && !p.detail.is_empty() => ui.label(
+                    RichText::new(format!("{}  {}/{} — {}", p.phase, p.done, p.total, p.detail))
+                        .font(font.clone())
+                        .color(pal.text_low),
+                ),
+                _ => ui.label(RichText::new(&self.host.status).font(font.clone()).color(pal.text_low)),
             };
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(12.0);
                 if let Some(job) = &self.host.job {
                     let p = job.progress.lock().map(|p| p.clone()).unwrap_or_default();
-                    let frac = if p.total > 0 { p.done as f32 / p.total as f32 } else { 0.0 };
-                    ui.add(egui::ProgressBar::new(frac).desired_width(160.0).show_percentage());
-                    ui.label(RichText::new(format!("{} {}", job.title, p.phase)).color(weak));
+                    let text = if p.total > 0 {
+                        format!("{} {}  {}/{}", job.title, p.phase, p.done, p.total)
+                    } else {
+                        format!("{} {}", job.title, p.phase)
+                    };
+                    ui.label(RichText::new(text).font(font.clone()).color(pal.text_low));
                 } else {
                     let pending = self.host.thumbs.pending();
                     if pending > 0 {
-                        ui.label(RichText::new(format!("{pending} thumbnail(s) queued")).color(weak));
+                        ui.label(
+                            RichText::new(format!("{pending} thumbnail(s) queued")).font(font).color(pal.text_low),
+                        );
                     }
                 }
             });
         });
+        if let Some(job) = &self.host.job {
+            let p = job.progress.lock().map(|p| p.clone()).unwrap_or_default();
+            let mut frac = if p.total > 0 { p.done as f32 / p.total as f32 } else { 0.0 };
+            // Refresh: sidecars fill the first half of the strip, previews the second.
+            match p.phase.as_str() {
+                "JSON" => frac *= 0.5,
+                "Previews" => frac = 0.5 + frac * 0.5,
+                _ => {}
+            }
+            let strip = egui::Rect::from_min_size(bar.min, egui::vec2(bar.width(), 3.0));
+            ui.painter().rect_filled(strip, 2.0, pal.surface_high);
+            let done = egui::Rect::from_min_size(strip.min, egui::vec2(strip.width() * frac, 3.0));
+            ui.painter().rect_filled(done, 2.0, pal.accent);
+        }
     }
 
     fn settings_window(&mut self, ctx: &egui::Context) {
@@ -646,8 +807,7 @@ impl BackpackApp {
     fn dock_area(&mut self, ui: &mut Ui) {
         egui::CentralPanel::no_frame().show(ui, |ui| {
             self.dock_rect = ui.max_rect();
-            let mut style = egui_dock::Style::from_egui(ui.style());
-            style.tab.tab_body.inner_margin = egui::Margin::same(8);
+            let style = self.host.palette.dock_style(ui.style());
             let (mut closed, mut added) = (Vec::new(), Vec::new());
             self.tab_rects.clear();
             let mut viewer = Viewer {
@@ -725,8 +885,16 @@ impl eframe::App for BackpackApp {
                 self.overlay.close();
             }
 
-            egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
-            egui::Panel::bottom("status").show(ui, |ui| self.status_bar(ui));
+            let pal = self.host.palette;
+            self.edge_resize(&ctx);
+            egui::Panel::top("title-bar")
+                .exact_size(34.0)
+                .frame(egui::Frame::NONE.fill(pal.bg))
+                .show(ui, |ui| self.title_bar(ui));
+            egui::Panel::bottom("status")
+                .exact_size(22.0)
+                .frame(egui::Frame::NONE.fill(pal.bg))
+                .show(ui, |ui| self.status_bar(ui));
             self.dock_area(ui);
 
             let pal = self.host.palette;

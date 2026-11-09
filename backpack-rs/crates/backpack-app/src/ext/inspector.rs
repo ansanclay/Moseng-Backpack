@@ -18,7 +18,12 @@ use crate::extension::{Extension, Slot};
 use crate::host::{Host, Item};
 use crate::thumbs::{LARGE_PX, Thumb};
 use crate::util;
-use crate::widgets::{chip, stars};
+use crate::widgets::{primary_button, section_title, stars, tag_pill};
+
+/// Python's preview well and inspector label colours.
+const PREVIEW_BG: Color32 = Color32::from_rgb(0x09, 0x09, 0x0F);
+const LABEL: Color32 = Color32::from_rgb(0x9E, 0xA0, 0xA8);
+const LABEL_DIM: Color32 = Color32::from_rgb(0x4C, 0x4E, 0x58);
 
 /// Owned snapshot of the inspected item (so the host can be mutated while drawing).
 struct Summary {
@@ -233,7 +238,7 @@ impl Inspector {
         let w = ui.available_width().clamp(120.0, 560.0);
         let (rect, _) = ui.allocate_exact_size(vec2(w, w * 0.78), Sense::hover());
         let painter = ui.painter();
-        painter.rect_filled(rect, 6.0, pal.thumb_bg);
+        painter.rect_filled(rect, 10.0, PREVIEW_BG);
         let thumb = match &s.preview {
             Some(src) => host.thumbs.get(src, s.cache.as_deref(), LARGE_PX),
             None => Thumb::Unavailable,
@@ -262,8 +267,8 @@ impl Inspector {
         let pal = host.palette;
         Self::preview_box(ui, host, &s);
         ui.add_space(6.0);
-        ui.label(RichText::new(&s.name).heading().color(pal.text));
-        ui.label(RichText::new(&s.rel_path).small().color(pal.weak));
+        ui.label(RichText::new(&s.name).font(crate::theme::bold(14.0)).color(pal.text));
+        ui.label(RichText::new(&s.rel_path).font(crate::theme::mono(10.0)).color(LABEL_DIM));
         ui.horizontal(|ui| {
             if ui.button("Open").clicked() {
                 util::open_path(&s.path);
@@ -274,16 +279,19 @@ impl Inspector {
             if ui.button("Copy path").clicked() {
                 ui.ctx().copy_text(s.path.display().to_string());
             }
-            if s.is_material && ui.button("3D View").on_hover_text("Show the material on a lit sphere").clicked() {
+            if s.is_material
+                && primary_button(ui, &pal, "3D View").on_hover_text("Show the material on a lit sphere").clicked()
+            {
                 host.emit(Event::FocusExtension("viewer3d"));
             }
         });
 
         ui.add_space(6.0);
         egui::Grid::new("inspector-facts").num_columns(2).spacing([12.0, 3.0]).show(ui, |ui| {
+            // Python's info rows: label #9ea0a8 semi-bold, value #4c4e58.
             let mut row = |k: &str, v: String| {
-                ui.label(RichText::new(k).color(pal.weak));
-                ui.label(v);
+                ui.label(RichText::new(k).font(crate::theme::bold(11.0)).color(LABEL));
+                ui.label(RichText::new(v).size(11.0).color(pal.text_mid));
                 ui.end_row();
             };
             row("Type", s.kind.clone());
@@ -355,8 +363,9 @@ impl Inspector {
                 }
             });
             if !self.resolutions.is_empty() {
+                ui.add_space(4.0);
+                section_title(ui, &pal, "Resolution");
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new("Resolution").color(pal.weak));
                     let idx = self.res_index.min(self.resolutions.len() - 1);
                     egui::ComboBox::from_id_salt("inspector-res")
                         .selected_text(&self.resolutions[idx])
@@ -401,15 +410,14 @@ impl Inspector {
             }
         });
 
-        ui.add_space(4.0);
-        ui.label(RichText::new("Tags").strong());
+        ui.add_space(6.0);
+        section_title(ui, &pal, "Tags");
         let mut action: Option<TagAction> = None;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
             for t in &s.tags {
                 let color = host.tag_color(t);
-                let r = chip(ui, &format!("{t}  ✕"), color, false, pal.text)
-                    .on_hover_text("Click to remove · right-click for more");
+                let r = tag_pill(ui, &pal, t, color).on_hover_text("Click to remove · right-click for more");
                 if r.clicked() {
                     action = Some(TagAction::Remove(t.clone()));
                 }
@@ -471,7 +479,7 @@ impl Inspector {
         }
 
         ui.add_space(4.0);
-        ui.label(RichText::new("Notes").strong());
+        section_title(ui, &pal, "Notes");
         let r = ui.add(egui::TextEdit::multiline(&mut self.notes).desired_rows(3).desired_width(f32::INFINITY));
         let saved_notes = match item(host, &self.exp, &s.path) {
             Some(Item::Material(m)) => m.meta.notes.clone(),

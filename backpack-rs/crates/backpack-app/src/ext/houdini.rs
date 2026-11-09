@@ -157,7 +157,18 @@ impl Extension for Houdini {
         let busy = self.sending.is_some();
         if let Some((kind, _, button)) = target {
             let text = if busy { "↑ Sending…" } else { button };
-            let r = ui.add_enabled(online && !busy, egui::Button::new(RichText::new(text).strong()));
+            // Python's #houdiniBtn: $primary_bg, primary border and text; dim when disabled.
+            let enabled = online && !busy;
+            let button = if enabled {
+                egui::Button::new(RichText::new(text).size(11.0).color(pal.primary_hover))
+                    .fill(pal.accent_bg)
+                    .stroke(egui::Stroke::new(1.0, pal.accent))
+            } else {
+                egui::Button::new(RichText::new(text).size(11.0).color(pal.text_low))
+                    .fill(pal.bg)
+                    .stroke(egui::Stroke::new(1.0, pal.border))
+            };
+            let r = ui.add_enabled(enabled, button.corner_radius(5));
             let r = if online { r } else { r.on_disabled_hover_text(OFFLINE_HELP) };
             if r.clicked() {
                 let payload = match pane.and_then(|p| p.item(&selected[0])) {

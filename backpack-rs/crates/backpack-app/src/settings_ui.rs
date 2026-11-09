@@ -10,6 +10,7 @@ use egui::{Color32, Id, Modal, RichText, Ui};
 use crate::host::Host;
 use crate::platform::{self, DriveInfo};
 use crate::theme::{self, FONT_FAMILIES};
+use crate::widgets::primary_button;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
@@ -95,7 +96,14 @@ impl SettingsWindow {
 
     pub fn show(&mut self, ctx: &egui::Context, host: &Host) -> Outcome {
         let mut outcome = Outcome::Open;
-        let modal = Modal::new(Id::new("settings")).show(ctx, |ui| {
+        let pal = host.palette;
+        // QDialog: $surface_low with the menu border.
+        let frame = egui::Frame::new()
+            .fill(pal.bg)
+            .stroke(egui::Stroke::new(1.0, pal.border_hover))
+            .corner_radius(8)
+            .inner_margin(16);
+        let modal = Modal::new(Id::new("settings")).frame(frame).show(ctx, |ui| {
             ui.set_width(460.0);
             ui.heading("Settings");
             ui.add_space(6.0);
@@ -119,7 +127,7 @@ impl SettingsWindow {
             });
             ui.add_space(6.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add(egui::Button::new(RichText::new("Save").strong())).clicked() {
+                if primary_button(ui, &pal, "Save").clicked() {
                     outcome = Outcome::Saved;
                 }
                 if ui.button("Cancel").clicked() {

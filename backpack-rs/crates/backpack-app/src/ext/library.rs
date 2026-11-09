@@ -4,10 +4,11 @@
 use backpack_core::folder_model;
 use egui::{RichText, Ui};
 
+use crate::event::Event;
 use crate::extension::{Extension, Slot};
 use crate::host::{Host, Source};
 use crate::util;
-use crate::widgets::folder_tree;
+use crate::widgets::{folder_tree, primary_button, section_title};
 
 #[derive(Default)]
 pub struct Library {
@@ -30,6 +31,20 @@ impl Extension for Library {
     }
 
     fn ui(&mut self, ui: &mut Ui, host: &mut Host, me: &str) {
+        let pal = host.palette;
+        // Python's header row: "ASSETS" + "+ Import".
+        ui.horizontal(|ui| {
+            ui.add_space(8.0);
+            section_title(ui, &pal, "Assets");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if primary_button(ui, &pal, "+ Import").on_hover_text("Import files into the library").clicked()
+                    && let Some(files) = rfd::FileDialog::new().set_title("Select files to import").pick_files()
+                {
+                    host.emit(Event::ImportRequested(files));
+                }
+            });
+        });
+        ui.add_space(4.0);
         let Some(tree) = host.library.as_ref() else {
             ui.label(RichText::new("No library drive selected.").color(host.palette.weak));
             if ui.button("Settings…").clicked() {
@@ -38,7 +53,7 @@ impl Extension for Library {
             return;
         };
         let current = host.source_selection(me).map(|p| p.to_path_buf());
-        let action = folder_tree(ui, tree, current.as_deref(), me, true);
+        let action = folder_tree(ui, &pal, tree, current.as_deref(), true);
         if let Some(path) = action.reveal {
             util::open_path(&path);
         }

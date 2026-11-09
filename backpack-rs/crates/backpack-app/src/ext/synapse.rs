@@ -329,11 +329,24 @@ impl Extension for Synapse {
                 .color(host.palette.weak),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                // Python's #synapseShowAll pill.
+                let pal = host.palette;
+                let on = self.show_all;
+                let text = RichText::new("Show all connections").font(crate::theme::bold(10.0)).color(if on {
+                    pal.primary_hover
+                } else {
+                    pal.text_mid
+                });
+                let pill = egui::Button::new(text)
+                    .fill(if on { pal.accent_bg } else { pal.surface_mid })
+                    .stroke(egui::Stroke::new(1.0, if on { pal.accent } else { pal.border }))
+                    .corner_radius(11);
                 if ui
-                    .toggle_value(&mut self.show_all, "Show all connections")
+                    .add(pill)
                     .on_hover_text("Graph every item in the folder (lift the most-connected display cap)")
-                    .changed()
+                    .clicked()
                 {
+                    self.show_all = !self.show_all;
                     self.dirty = true;
                 }
                 if ui.button("Re-center").clicked() {

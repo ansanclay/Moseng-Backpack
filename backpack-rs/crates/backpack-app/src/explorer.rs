@@ -15,8 +15,10 @@ use egui::{Align2, Color32, FontId, Id, Key, Modifiers, Rect, RichText, Sense, S
 use crate::event::Event;
 use crate::extension::{Extension, Slot};
 use crate::host::{Host, Pane, Source};
+use crate::theme;
 use crate::thumbs::{GRID_PX, Thumb};
 use crate::util;
+use crate::widgets::{bar_separator, card_frame, card_image, tool_toggle};
 use crate::wiring::Port;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,6 +41,8 @@ pub struct Explorer {
     anchor: Option<usize>,
     search_buf: String,
     focus_search: bool,
+    /// Python's compact mode: image-only cards / slim rows.
+    compact: bool,
 }
 
 fn cell_path<'a>(mats: &'a [ScannedMaterial], assets: &'a [ScannedAsset], c: Cell) -> &'a Path {
@@ -84,6 +88,17 @@ fn material_subtitle(m: &ScannedMaterial) -> String {
     }
 }
 
+/// Order of resolution tags for a material's badge (Python's `_mat_res`).
+fn res_rank(r: &str) -> u8 {
+    match r {
+        "8K" => 4,
+        "4K" => 3,
+        "2K" => 2,
+        "1K" => 1,
+        _ => 0,
+    }
+}
+
 /// "missing N R" badge text for incomplete PBR sets.
 fn missing_badge(m: &ScannedMaterial) -> String {
     let codes: Vec<&str> = m
@@ -103,11 +118,12 @@ impl Explorer {
     pub fn new(host: &Host) -> Self {
         Self {
             mode: ViewMode::Grid,
-            card: (host.settings.grid_card_size as f32).clamp(110.0, 360.0),
+            card: (host.settings.grid_card_size as f32).clamp(120.0, 400.0),
             expanded: HashSet::new(),
             anchor: None,
             search_buf: String::new(),
             focus_search: false,
+            compact: false,
         }
     }
 
@@ -126,21 +142,23 @@ impl Explorer {
     // ── Toolbar ─────────────────────────────────────────────────────────────
 
     fn toolbar(&mut self, ui: &mut Ui, host: &mut Host, me: &str) {
-        let weak = host.palette.weak;
+        let pal = host.palette;
+        // Breadcrumb (Rust: each Explorer navigates on its own).
         let mut go_to: Option<PathBuf> = None;
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
             let crumbs = host.crumbs(me);
-            if crumbs.is_empty() {
-                ui.label(RichText::new("Explorer").strong());
-                return;
-            }
             for (i, (label, path)) in crumbs.iter().enumerate() {
                 if i > 0 {
-                    ui.label(RichText::new("›").color(weak));
+                    ui.label(RichText::new("›").size(11.0).color(pal.text_low));
                 }
                 let last = i + 1 == crumbs.len();
-                let text = if last { RichText::new(label).strong() } else { RichText::new(label) };
-                if ui.add(egui::Button::new(text).frame(false)).clicked() && !last {
+                let text = if last {
+                    RichText::new(label).font(theme::bold(11.0)).color(pal.text_mid)
+                } else {
+                    RichText::new(label).size(11.0).color(pal.text_low)
+                };
+                if ui.add(egui::Button::new(text).frame_when_inactive(false)).clicked() && !last {
                     go_to = Some(path.clone());
                 }
             }
@@ -152,13 +170,25 @@ impl Explorer {
             host.navigate(me, &path);
         }
 
+        // Python's sub-toolbar: count · search … Name Size | ⊞ ☰ ≣ ⤵ Latest | ↻
+        let can_sync = host.root.is_some() && !host.job_running();
         let Some(pane) = host.panes.get_mut(me) else { return };
-        let (mut rescan, mut reapply) = (false, false);
+        let (mut rescan, mut reapply, mut refresh) = (false, false, false);
         ui.horizontal(|ui| {
-            let search = ui.add(
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let shown = pane.view.len();
+            let mut count = format!("{shown} item{}", if shown == 1 { "" } else { "s" });
+            if !pane.selection().is_empty() {
+                count.push_str(&format!(" · {} selected", pane.selection().len()));
+            }
+            ui.label(RichText::new(count).size(11.0).color(Color32::from_rgb(0x4A, 0x4F, 0x66)));
+            ui.add_space(8.0);
+            let search_w = (ui.available_width() - 330.0).clamp(110.0, 360.0);
+            let search = ui.add_sized(
+                [search_w, 26.0],
                 egui::TextEdit::singleline(&mut self.search_buf)
-                    .hint_text("Search name, tag, note…  (Ctrl+F)")
-                    .desired_width(240.0),
+                    .hint_text("Search…")
+                    .vertical_align(egui::Align::Center),
             );
             if self.focus_search {
                 search.request_focus();
@@ -169,49 +199,47 @@ impl Explorer {
                 reapply = true;
             }
             // add_visible keeps the slot when hidden, so the toolbar doesn't shift.
-            if ui.add_visible(!self.search_buf.is_empty(), egui::Button::new("✕").small()).clicked() {
+            if ui.add_visible(!self.search_buf.is_empty(), egui::Button::new("✕").small().frame(false)).clicked() {
                 self.search_buf.clear();
                 pane.search.clear();
                 reapply = true;
             }
 
-            ui.separator();
-            let before = pane.sort;
-            egui::ComboBox::from_id_salt(("explorer-sort", me))
-                .selected_text(match pane.sort {
-                    SortMode::Name => "Name",
-                    SortMode::Size => "Size",
-                })
-                .width(70.0)
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut pane.sort, SortMode::Name, "Name");
-                    ui.selectable_value(&mut pane.sort, SortMode::Size, "Size");
-                });
-            reapply |= pane.sort != before;
-            reapply |= ui
-                .toggle_value(&mut pane.latest_only, "Latest")
-                .on_hover_text("Show only the newest version/backup of each scene file")
-                .changed();
-            if pane.location.as_ref().is_some_and(|l| l.source == Source::Project) {
-                rescan |= ui
-                    .toggle_value(&mut pane.include_subfolders, "Subfolders")
-                    .on_hover_text("Also list files of sub-folders")
-                    .changed();
-            }
-
-            ui.separator();
-            ui.selectable_value(&mut self.mode, ViewMode::Grid, "Grid");
-            ui.selectable_value(&mut self.mode, ViewMode::List, "List");
-            if self.mode == ViewMode::Grid {
-                ui.add(egui::Slider::new(&mut self.card, 110.0..=360.0).show_value(false)).on_hover_text("Card size");
-            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let total = pane.total();
-                let shown = pane.view.len();
-                let text = if shown == total { format!("{shown} items") } else { format!("{shown} / {total} items") };
-                ui.label(RichText::new(text).color(weak));
-                if !pane.selection().is_empty() {
-                    ui.label(RichText::new(format!("{} selected ·", pane.selection().len())).color(weak));
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.add_space(4.0);
+                refresh = tool_toggle(ui, &pal, "↻", false).on_hover_text("Refresh & sync").clicked() && can_sync;
+                bar_separator(ui);
+                if tool_toggle(ui, &pal, "Latest", pane.latest_only)
+                    .on_hover_text("Show only the latest version of scene files (v003 over v001/v002)")
+                    .clicked()
+                {
+                    pane.latest_only = !pane.latest_only;
+                    reapply = true;
+                }
+                if pane.location.as_ref().is_some_and(|l| l.source == Source::Project)
+                    && tool_toggle(ui, &pal, "⤵", pane.include_subfolders)
+                        .on_hover_text("Include items from subfolders (show all below)")
+                        .clicked()
+                {
+                    pane.include_subfolders = !pane.include_subfolders;
+                    rescan = true;
+                }
+                if tool_toggle(ui, &pal, "≣", self.compact).on_hover_text("Compact (toggle)").clicked() {
+                    self.compact = !self.compact;
+                }
+                if tool_toggle(ui, &pal, "☰", self.mode == ViewMode::List).on_hover_text("List view").clicked() {
+                    self.mode = ViewMode::List;
+                }
+                if tool_toggle(ui, &pal, "⊞", self.mode == ViewMode::Grid).on_hover_text("Grid view").clicked() {
+                    self.mode = ViewMode::Grid;
+                }
+                bar_separator(ui);
+                for (mode, label) in [(SortMode::Size, "Size"), (SortMode::Name, "Name")] {
+                    if tool_toggle(ui, &pal, label, pane.sort == mode).clicked() && pane.sort != mode {
+                        pane.sort = mode;
+                        reapply = true;
+                    }
                 }
             });
         });
@@ -220,6 +248,9 @@ impl Explorer {
         }
         if rescan {
             host.rescan(me);
+        }
+        if refresh {
+            host.start_refresh();
         }
     }
 
@@ -351,23 +382,30 @@ impl Explorer {
     // ── Grid ────────────────────────────────────────────────────────────────
 
     fn grid(&mut self, ui: &mut Ui, host: &mut Host, me: &str, cells: &[Cell]) {
-        let gap = 10.0;
-        let avail = ui.available_width() - 4.0;
-        let cols = ((avail + gap) / (self.card + gap)).floor().max(1.0) as usize;
-        // Stretch the cards so the columns fill the width.
-        let card_w = ((avail + gap) / cols as f32 - gap).max(80.0);
-        let card_h = card_w + 40.0;
+        // Ctrl + wheel resizes the cards in 20 px steps (Python's wheelEvent).
+        if ui.ui_contains_pointer() {
+            let zoom = ui.input(|i| i.zoom_delta());
+            if zoom > 1.0 {
+                self.card = (self.card + 20.0).min(400.0);
+            } else if zoom < 1.0 {
+                self.card = (self.card - 20.0).max(120.0);
+            }
+        }
+        // Fixed grid cells of card + 4 px, cards 1.15 × as tall (square when compact).
+        let card_h = if self.compact { self.card } else { (self.card * 1.15).floor() };
+        let cell = vec2(self.card + 4.0, card_h + 4.0);
+        let cols = ((ui.available_width() - 4.0) / cell.x).floor().max(1.0) as usize;
         let rows = cells.len().div_ceil(cols);
-        ui.spacing_mut().item_spacing = vec2(gap, gap);
+        ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
         egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt(("explorer-grid", me)).show_rows(
             ui,
-            card_h,
+            cell.y,
             rows,
             |ui, range| {
                 for row in range {
                     ui.horizontal(|ui| {
                         for idx in row * cols..((row + 1) * cols).min(cells.len()) {
-                            self.card(ui, host, me, cells, idx, vec2(card_w, card_h));
+                            self.card(ui, host, me, cells, idx, cell);
                         }
                     });
                 }
@@ -375,115 +413,169 @@ impl Explorer {
         );
     }
 
-    fn card(&mut self, ui: &mut Ui, host: &mut Host, me: &str, cells: &[Cell], idx: usize, size: Vec2) {
+    /// One card as Python's `ThumbnailDelegate.paint` draws it.
+    fn card(&mut self, ui: &mut Ui, host: &mut Host, me: &str, cells: &[Cell], idx: usize, cell_size: Vec2) {
         let cell = cells[idx];
         let pal = host.palette;
-        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+        let (slot, _) = ui.allocate_exact_size(cell_size, Sense::hover());
+        let rect = Rect::from_min_max(slot.min + vec2(8.0, 8.0), slot.max - vec2(8.0, 8.0));
         let Some(pane) = host.panes.get(me) else { return };
         let path = cell_path(&pane.materials, &pane.assets, cell).to_path_buf();
         let resp = ui.interact(rect, Id::new(("card", me, &path)), Sense::click());
         let selected = pane.is_selected(&path);
-        let painter = ui.painter().clone();
+        let painter = ui.painter_at(slot);
+        card_frame(&painter, &pal, rect, selected, resp.hovered());
 
-        let bg = if selected {
-            pal.accent_bg
-        } else if resp.hovered() {
-            pal.card_hover
-        } else if matches!(cell, Cell::Map(..)) {
-            pal.card_map
-        } else {
-            pal.card
-        };
-        painter.rect_filled(rect, 6.0, bg);
-        if selected {
-            painter.rect_stroke(rect, 6.0, Stroke::new(1.5, pal.accent), StrokeKind::Inside);
-        }
-
-        let pad = 6.0;
-        let thumb_rect = Rect::from_min_size(rect.min + vec2(pad, pad), vec2(size.x - 2.0 * pad, size.x - 2.0 * pad));
-        painter.rect_filled(thumb_rect, 4.0, pal.thumb_bg);
+        let thumb_h = if self.compact { rect.height() - 2.0 } else { (rect.height() * 0.68).floor() };
+        let thumb_rect = Rect::from_min_size(rect.min + vec2(1.0, 1.0), vec2(rect.width() - 2.0, thumb_h));
         let (src, cache) = cell_thumb(&pane.materials, &pane.assets, cell);
-        let thumb = match src {
-            Some(src) => host.thumbs.get(src, cache, GRID_PX),
-            None => Thumb::Unavailable,
+        let placeholder = match cell {
+            Cell::Material(i) if pane.materials[i].preview_path.is_none() => "SET".to_string(),
+            _ => util::ext_label(&path),
         };
-        match thumb {
-            Thumb::Ready(id, tex_size) => {
-                let r = util::fit_rect(tex_size, thumb_rect.shrink(2.0));
-                painter.image(id, r, Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), Color32::WHITE);
-            }
-            Thumb::Pending => {
-                painter.text(thumb_rect.center(), Align2::CENTER_CENTER, "…", FontId::proportional(18.0), pal.weak);
-            }
-            Thumb::Unavailable => {
-                let label = match cell {
-                    Cell::Material(i) if pane.materials[i].preview_path.is_none() => "SET".to_string(),
-                    _ => util::ext_label(&path),
-                };
-                painter.text(thumb_rect.center(), Align2::CENTER_CENTER, label, FontId::proportional(22.0), pal.weak);
-            }
-        }
+        card_image(&painter, &pal, &mut host.thumbs, thumb_rect, src, cache, &placeholder);
 
-        // Badges.
-        let (name, subtitle, favorite, missing) = match cell {
+        let (name, subtitle, favorite, tags, res) = match cell {
             Cell::Material(i) => {
                 let m = &pane.materials[i];
-                (m.name.clone(), material_subtitle(m), m.meta.favorite, (!m.is_complete).then(|| missing_badge(m)))
+                let best = m
+                    .maps
+                    .iter()
+                    .filter_map(|a| detect_resolution_tag(&a.filename))
+                    .filter(|r| res_rank(r) > 0)
+                    .max_by_key(|r| res_rank(r));
+                (m.name.clone(), material_subtitle(m), m.meta.favorite, m.meta.tags.clone(), best)
             }
             Cell::Map(i, j) => {
                 let a = &pane.materials[i].maps[j];
-                (a.filename.clone(), asset_subtitle(a), a.meta.favorite, None)
+                (
+                    a.filename.clone(),
+                    asset_subtitle(a),
+                    a.meta.favorite,
+                    a.meta.tags.clone(),
+                    detect_resolution_tag(&a.filename),
+                )
             }
             Cell::Asset(i) => {
                 let a = &pane.assets[i];
-                (a.filename.clone(), asset_subtitle(a), a.meta.favorite, None)
+                (
+                    a.filename.clone(),
+                    asset_subtitle(a),
+                    a.meta.favorite,
+                    a.meta.tags.clone(),
+                    detect_resolution_tag(&a.filename),
+                )
             }
         };
-        if let Some(text) = missing {
-            let galley = painter.layout_no_wrap(text, FontId::proportional(11.0), Color32::WHITE);
-            let badge = Rect::from_min_size(thumb_rect.min + vec2(4.0, 4.0), galley.size() + vec2(10.0, 4.0));
-            painter.rect_filled(badge, 4.0, pal.danger);
-            painter.galley(badge.min + vec2(5.0, 2.0), galley, Color32::WHITE);
-        }
-        if favorite {
-            painter.text(
-                thumb_rect.right_top() + vec2(-6.0, 4.0),
-                Align2::RIGHT_TOP,
-                "★",
-                FontId::proportional(15.0),
-                pal.gold,
+
+        // Resolution badge (bottom-left of the image): accent-tinted pill.
+        if let Some(res) = res {
+            let galley = painter.layout_no_wrap(res, theme::mono(9.0), pal.primary_hover);
+            let badge = Rect::from_min_size(
+                egui::pos2(rect.min.x + 5.0, rect.min.y + thumb_h - 15.0 - 5.0),
+                vec2(galley.size().x + 8.0, 15.0),
             );
+            painter.rect_filled(badge, 3.0, pal.accent_bg);
+            painter.rect_stroke(
+                badge,
+                3.0,
+                Stroke::new(0.8, pal.accent.gamma_multiply(70.0 / 255.0)),
+                StrokeKind::Inside,
+            );
+            painter.galley(badge.center() - galley.size() / 2.0, galley, pal.primary_hover);
         }
-
-        let text_w = size.x - 2.0 * pad;
-        let name_pos = egui::pos2(rect.min.x + pad, thumb_rect.max.y + 5.0);
-        painter.galley(
-            name_pos,
-            util::truncated(&painter, &name, FontId::proportional(13.0), pal.text, text_w),
-            pal.text,
-        );
-        let sub_pos = name_pos + vec2(0.0, 18.0);
-        painter.galley(
-            sub_pos,
-            util::truncated(&painter, &subtitle, FontId::proportional(11.0), pal.weak, text_w - 30.0),
-            pal.weak,
-        );
-
-        // Expand toggle for materials.
+        // Incomplete PBR set: amber "!" (top-left), the missing maps on hover.
+        let mut tip = path.display().to_string();
+        if let Cell::Material(i) = cell
+            && !pane.materials[i].is_complete
+        {
+            let c = rect.min + vec2(5.0 + 8.0, 6.0 + 8.0);
+            painter.circle(
+                c,
+                8.0,
+                Color32::from_rgba_unmultiplied(230, 178, 50, 235),
+                Stroke::new(0.8, Color32::from_rgb(120, 90, 10)),
+            );
+            painter.text(c, Align2::CENTER_CENTER, "!", theme::bold(11.0), Color32::from_rgb(30, 24, 6));
+            tip = format!("{} — {}\n{tip}", pane.materials[i].name, missing_badge(&pane.materials[i]));
+        }
+        // Expand / collapse box (top-right) for materials.
         let mut toggled = false;
         if let Cell::Material(i) = cell {
             let open = self.expanded.contains(&pane.materials[i].path);
-            let r = Rect::from_min_size(egui::pos2(rect.max.x - pad - 28.0, sub_pos.y - 2.0), vec2(28.0, 16.0));
+            let r = Rect::from_min_size(egui::pos2(rect.max.x - 20.0 - 5.0, rect.min.y + 6.0), vec2(20.0, 20.0));
             let t = ui.interact(r, Id::new(("expand", me, &path)), Sense::click()).on_hover_text(if open {
                 "Collapse maps"
             } else {
                 "Show maps"
             });
-            let color = if t.hovered() { pal.accent } else { pal.weak };
-            util::chevron(&painter, r.center(), open, 9.0, color);
+            painter.rect_filled(r, 4.0, Color32::from_rgba_unmultiplied(20, 26, 24, 210));
+            painter.rect_stroke(r, 4.0, Stroke::new(0.8, theme::cream(pal.bg, 20)), StrokeKind::Inside);
+            util::chevron(&painter, r.center(), open, 8.0, if t.hovered() { pal.text } else { pal.ink_low });
             if t.clicked() {
                 self.toggle_expanded(&path);
                 toggled = true;
+            }
+        }
+        if favorite {
+            let x = if matches!(cell, Cell::Material(_)) { rect.max.x - 30.0 } else { rect.max.x - 6.0 };
+            painter.text(egui::pos2(x, rect.min.y + 6.0), Align2::RIGHT_TOP, "★", FontId::proportional(14.0), pal.gold);
+        }
+        // Maps of an expanded material: accent bar on the left edge.
+        if matches!(cell, Cell::Map(..)) {
+            painter.rect_filled(
+                Rect::from_min_size(egui::pos2(rect.min.x, rect.min.y + 10.0), vec2(2.0, rect.height() - 20.0)),
+                0.0,
+                pal.accent,
+            );
+        }
+
+        if self.compact {
+            // Image only: tag colour squares in the bottom-right corner.
+            let mut x = rect.max.x - 5.0 - 9.0;
+            for t in tags.iter().take(6).rev() {
+                if x < rect.min.x + 5.0 {
+                    break;
+                }
+                let sq = Rect::from_min_size(egui::pos2(x, rect.max.y - 5.0 - 9.0), vec2(9.0, 9.0));
+                painter.rect_filled(sq, 2.0, host.tag_color(t).gamma_multiply(220.0 / 255.0));
+                x -= 12.0;
+            }
+        } else {
+            // Mono file name, sub-line, tag dots.
+            let tx = rect.min.x + 9.0;
+            let tw = rect.width() - 18.0;
+            let name_px = (self.card / 22.0).max(8.0) * 4.0 / 3.0;
+            let name_color = if selected { pal.primary_hover } else { pal.ink_mid };
+            let name_g = util::truncated(&painter, &name, theme::mono(name_px), name_color, tw);
+            let name_y = thumb_rect.max.y + 6.0;
+            let name_h = name_g.size().y;
+            painter.galley(egui::pos2(tx, name_y), name_g, name_color);
+            let sub_px = (self.card / 26.0).max(7.0) * 4.0 / 3.0;
+            painter.galley(
+                egui::pos2(tx, name_y + name_h + 2.0),
+                util::truncated(&painter, &subtitle, FontId::proportional(sub_px), pal.ink_low, tw),
+                pal.ink_low,
+            );
+            if self.card >= 120.0 && !tags.is_empty() {
+                let y = rect.max.y - 3.0 - 5.0;
+                let mut x = tx;
+                for t in tags.iter().take(7) {
+                    if x + 6.0 > rect.max.x - 9.0 {
+                        break;
+                    }
+                    painter.circle_filled(egui::pos2(x + 3.0, y), 3.0, host.tag_color(t).gamma_multiply(190.0 / 255.0));
+                    x += 10.0;
+                }
+                if tags.len() > 7 {
+                    painter.text(
+                        egui::pos2(x, y),
+                        Align2::LEFT_CENTER,
+                        format!("+{}", tags.len() - 7),
+                        FontId::proportional(9.0),
+                        pal.ink_low,
+                    );
+                }
             }
         }
 
@@ -494,8 +586,7 @@ impl Explorer {
         if resp.double_clicked() {
             util::open_path(&path);
         }
-        resp.on_hover_text_at_pointer(path.display().to_string())
-            .context_menu(|ui| self.context_menu(ui, host, me, cell));
+        resp.on_hover_text_at_pointer(tip).context_menu(|ui| self.context_menu(ui, host, me, cell));
     }
 
     // ── List ────────────────────────────────────────────────────────────────

@@ -34,6 +34,8 @@ fn main() -> eframe::Result {
             .with_title("Moseng Backpack")
             .with_inner_size(size)
             .with_min_inner_size([720.0, 420.0])
+            // Custom title bar, as the Python app's frameless window.
+            .with_decorations(false)
             .with_drag_and_drop(true)
             .with_icon(eframe::icon_data::from_png_bytes(ICON_PNG).unwrap_or_default()),
         ..Default::default()

@@ -106,11 +106,23 @@ impl QuickOpen {
         }
         let mut chosen: Option<PathBuf> = enter.then(|| results.get(self.selected).map(|(_, p)| p.clone())).flatten();
 
+        let pal = host.palette;
         let area = Modal::default_area(Id::new("quick-open")).anchor(Align2::CENTER_TOP, vec2(0.0, 80.0));
-        let modal = Modal::new(Id::new("quick-open")).area(area).show(ctx, |ui| {
+        // Python's #quickOpen: $surface_mid card, primary border, 10 px radius.
+        let frame = egui::Frame::new()
+            .fill(pal.surface_mid)
+            .stroke(egui::Stroke::new(1.0, pal.accent))
+            .corner_radius(10)
+            .inner_margin(12);
+        let modal = Modal::new(Id::new("quick-open")).area(area).frame(frame).show(ctx, |ui| {
             ui.set_width(560.0);
             let edit = ui.add(
-                egui::TextEdit::singleline(&mut self.query).hint_text("Jump to folder…").desired_width(f32::INFINITY),
+                egui::TextEdit::singleline(&mut self.query)
+                    .hint_text("Jump to folder…")
+                    .font(egui::FontId::proportional(14.0))
+                    .background_color(pal.bg)
+                    .margin(egui::Margin::symmetric(10, 7))
+                    .desired_width(f32::INFINITY),
             );
             if self.focus {
                 edit.request_focus();
@@ -124,15 +136,24 @@ impl QuickOpen {
                 ui.label(RichText::new("No matching folder.").color(host.palette.weak));
             }
             egui::ScrollArea::vertical().max_height(380.0).auto_shrink([false, true]).show(ui, |ui| {
-                for (i, (label, path)) in results.iter().enumerate() {
-                    let r = ui.selectable_label(i == self.selected, label);
-                    if i == self.selected && (up || down) {
-                        r.scroll_to_me(None);
+                // Full-width, left-aligned, one-line rows (QListWidget items).
+                ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
+                    for (i, (label, path)) in results.iter().enumerate() {
+                        let on = i == self.selected;
+                        let text =
+                            RichText::new(label).size(12.0).color(if on { pal.primary_hover } else { pal.text_mid });
+                        let row = egui::Button::selectable(on, text)
+                            .wrap_mode(egui::TextWrapMode::Truncate)
+                            .min_size(vec2(0.0, 26.0));
+                        let r = ui.add(row);
+                        if i == self.selected && (up || down) {
+                            r.scroll_to_me(None);
+                        }
+                        if r.clicked() {
+                            chosen = Some(path.clone());
+                        }
                     }
-                    if r.clicked() {
-                        chosen = Some(path.clone());
-                    }
-                }
+                });
             });
         });
         if let Some(path) = chosen {
