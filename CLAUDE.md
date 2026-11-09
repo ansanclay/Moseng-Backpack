@@ -72,3 +72,21 @@ Hidden dirs: `.preview/` (thumbnail cache), `.json/` (metadata sidecars), `.thum
 - `ScannedMaterial` is reused for both PBR texture sets and 3D asset folders (`model_folder` mode). Maps list contains `ScannedAsset` entries with `asset_type="model"` (for mesh files) or `asset_type="texture"` (for bundled textures).
 - The `sync_json_files()` / `sync_previews()` functions mirror the folder-walking logic of the scanner exactly — when adding a new scan mode, update all three.
 - Tag colors are deterministic from the tag name (`constants.tag_color_for_name()`), not random.
+
+## Rust port (`backpack-rs/`)
+
+Cargo workspace (egui/eframe + egui_dock), developed on branch `rust-rewrite`; the Python app is the reference until parity. Details in `backpack-rs/README.md`.
+
+```bash
+cd backpack-rs
+cargo run --release -p backpack-app
+cargo test -p backpack-core                          # incl. tests/harness.rs = port of tests/test_harness.py
+cargo test -p backpack-core --test harness <name>    # single test
+python tools/xcheck_scan.py [D:/BACKPACK]            # Python vs Rust scan diff (synthetic or a real library)
+python tools/xcheck_sync.py                          # Python vs Rust Refresh diff (sidecars byte-for-byte)
+```
+
+- `crates/backpack-core` must stay data-compatible with `backpack/core`: same paths, sidecar bytes (`pyjson.rs` reproduces `json.dumps(indent=2)` + CRLF text mode), index schema, and scan results (`pyfs.rs` reproduces `pathlib`/`normcase` ordering). Any scanner change must keep both xcheck scripts at IDENTICAL, or be a deliberate, documented difference (README "Intentional differences").
+- `crates/backpack-app`: `Host` (shared state) + `Explorer` (center, non-closeable) + `Extension` trait panels registered in `extension::builtin()`; panels communicate only through `Host` and `Event`s.
+- Drawing never does disk I/O — thumbnails decode on worker threads (`thumbs.rs`).
+- `target/` is gitignored (several GB).

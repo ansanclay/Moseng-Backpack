@@ -1,0 +1,122 @@
+//! Colours and fonts, derived from the same settings the Python app uses
+//! (`accent_color`, `secondary_color`, `bg_color`).
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use backpack_core::settings::AppSettings;
+use egui::{Color32, FontData, FontDefinitions, FontFamily, Stroke, Visuals};
+
+pub fn parse_hex(s: &str) -> Option<Color32> {
+    let h = s.trim().trim_start_matches('#');
+    if h.len() != 6 {
+        return None;
+    }
+    let v = u32::from_str_radix(h, 16).ok()?;
+    Some(Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8))
+}
+
+pub fn to_hex(c: Color32) -> String {
+    format!("#{:02X}{:02X}{:02X}", c.r(), c.g(), c.b())
+}
+
+fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round() as u8;
+    Color32::from_rgb(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()))
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Palette {
+    pub accent: Color32,
+    pub bg: Color32,
+    pub panel: Color32,
+    pub card: Color32,
+    pub card_hover: Color32,
+    pub card_map: Color32,
+    pub thumb_bg: Color32,
+    pub accent_bg: Color32,
+    pub text: Color32,
+    pub weak: Color32,
+    pub danger: Color32,
+    pub gold: Color32,
+}
+
+impl Palette {
+    pub fn from_settings(s: &AppSettings) -> Self {
+        let accent = parse_hex(&s.accent_color).unwrap_or(Color32::from_rgb(0xF2, 0xEE, 0xDC));
+        let text = parse_hex(&s.secondary_color).unwrap_or(Color32::WHITE);
+        let bg = parse_hex(&s.bg_color).unwrap_or(Color32::from_rgb(0x17, 0x1E, 0x1B));
+        Self {
+            accent,
+            bg,
+            panel: mix(bg, Color32::WHITE, 0.035),
+            card: mix(bg, Color32::WHITE, 0.06),
+            card_hover: mix(bg, Color32::WHITE, 0.11),
+            card_map: mix(mix(bg, accent, 0.08), Color32::WHITE, 0.04),
+            thumb_bg: mix(bg, Color32::BLACK, 0.35),
+            accent_bg: mix(bg, accent, 0.18),
+            text: mix(text, bg, 0.08),
+            weak: mix(text, bg, 0.45),
+            danger: Color32::from_rgb(0xE0, 0x6C, 0x5F),
+            gold: Color32::from_rgb(0xF5, 0x9E, 0x0B),
+        }
+    }
+
+    pub fn apply(&self, ctx: &egui::Context) {
+        let mut v = Visuals::dark();
+        v.panel_fill = self.bg;
+        v.window_fill = self.panel;
+        v.faint_bg_color = self.card;
+        v.extreme_bg_color = self.thumb_bg;
+        v.hyperlink_color = self.accent;
+        v.override_text_color = Some(self.text);
+        v.selection.bg_fill = mix(self.bg, self.accent, 0.32);
+        v.selection.stroke = Stroke::new(1.0, self.accent);
+        v.window_stroke = Stroke::new(1.0, mix(self.bg, Color32::WHITE, 0.12));
+        v.widgets.noninteractive.bg_fill = self.panel;
+        v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, mix(self.bg, Color32::WHITE, 0.10));
+        v.widgets.inactive.bg_fill = self.card;
+        v.widgets.inactive.weak_bg_fill = self.card;
+        v.widgets.hovered.bg_fill = self.card_hover;
+        v.widgets.hovered.weak_bg_fill = self.card_hover;
+        v.widgets.active.bg_fill = self.accent_bg;
+        v.widgets.active.weak_bg_fill = self.accent_bg;
+        v.widgets.open.weak_bg_fill = self.accent_bg;
+        ctx.set_visuals(v);
+    }
+}
+
+fn system_font(file: &str) -> Option<Vec<u8>> {
+    let mut dirs = Vec::new();
+    if let Ok(w) = std::env::var("WINDIR") {
+        dirs.push(PathBuf::from(w).join("Fonts"));
+    }
+    dirs.push(PathBuf::from(r"C:\Windows\Fonts"));
+    dirs.into_iter().find_map(|d| std::fs::read(d.join(file)).ok())
+}
+
+/// Segoe UI (as the Python app) with Malgun Gothic as fallback so Korean
+/// file names render; egui's bundled fonts stay as the last fallback.
+pub fn install_fonts(ctx: &egui::Context) {
+    let mut fonts = FontDefinitions::default();
+    let mut primary = Vec::new();
+    let mut fallback = Vec::new();
+    if let Some(bytes) = system_font("segoeui.ttf") {
+        fonts.font_data.insert("segoe".into(), Arc::new(FontData::from_owned(bytes)));
+        primary.push("segoe".to_string());
+    }
+    if let Some(bytes) = system_font("malgun.ttf") {
+        fonts.font_data.insert("malgun".into(), Arc::new(FontData::from_owned(bytes)));
+        fallback.push("malgun".to_string());
+    }
+    if let Some(list) = fonts.families.get_mut(&FontFamily::Proportional) {
+        for (i, name) in primary.iter().enumerate() {
+            list.insert(i, name.clone());
+        }
+        list.extend(fallback.iter().cloned());
+    }
+    if let Some(list) = fonts.families.get_mut(&FontFamily::Monospace) {
+        list.extend(fallback);
+    }
+    ctx.set_fonts(fonts);
+}

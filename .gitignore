@@ -13,3 +13,6 @@ dist/
 build/
 .env
 crash.log
+
+# Rust port
+backpack-rs/target/

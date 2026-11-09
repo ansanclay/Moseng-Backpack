@@ -1,0 +1,16 @@
+[package]
+name = "backpack-app"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+backpack-core = { version = "0.1.0", path = "../backpack-core" }
+eframe = { version = "0.36", features = ["persistence"] }
+egui = "0.36"
+egui_dock = { version = "0.21.1", features = ["serde"] }
+env_logger = "0.11.11"
+image = { version = "0.25", default-features = false }
+log = "0.4.35"
+open = "5.4.5"
+rfd = "0.18.0"
+serde = { version = "1.0.229", features = ["derive"] }
