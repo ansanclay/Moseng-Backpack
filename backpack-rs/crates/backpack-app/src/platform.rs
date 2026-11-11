@@ -91,3 +91,86 @@ pub fn local_hms() -> String {
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     format!("{:02}:{:02}:{:02}", secs / 3600 % 24, secs / 60 % 60, secs % 60)
 }
+
+/// Move files and folders to the Recycle Bin in one undoable operation.
+/// On a drive without a Recycle Bin, Windows asks before deleting for good.
+#[cfg(windows)]
+pub fn recycle(paths: &[std::path::PathBuf]) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::{
+        FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_SILENT, FOF_WANTNUKEWARNING, SHFILEOPSTRUCTW,
+        SHFileOperationW,
+    };
+    if paths.is_empty() {
+        return Ok(());
+    }
+    // A double-NUL-terminated list of absolute paths.
+    let mut from: Vec<u16> = Vec::new();
+    for p in paths {
+        let abs = std::path::absolute(p).unwrap_or_else(|_| p.clone());
+        from.extend(abs.as_os_str().encode_wide());
+        from.push(0);
+    }
+    from.push(0);
+    let mut op = SHFILEOPSTRUCTW {
+        hwnd: std::ptr::null_mut(),
+        wFunc: FO_DELETE,
+        pFrom: from.as_ptr(),
+        pTo: std::ptr::null(),
+        fFlags: (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_WANTNUKEWARNING | FOF_SILENT) as u16,
+        fAnyOperationsAborted: 0,
+        hNameMappings: std::ptr::null_mut(),
+        lpszProgressTitle: std::ptr::null(),
+    };
+    // SAFETY: `op` points at `from`, which outlives the call.
+    let code = unsafe { SHFileOperationW(&mut op) };
+    if code != 0 {
+        Err(format!("the shell reported error 0x{code:X}"))
+    } else if op.fAnyOperationsAborted != 0 {
+        Err("cancelled".into())
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
+pub fn recycle(paths: &[std::path::PathBuf]) -> Result<(), String> {
+    for p in paths {
+        let r = if p.is_dir() { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) };
+        r.map_err(|e| format!("{}: {e}", p.display()))?;
+    }
+    Ok(())
+}
+
+/// Let whichever process runs the app window take the foreground (the
+/// hand-off from a second launch, see `instance.rs`).
+#[cfg(windows)]
+pub fn allow_foreground() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
+    // SAFETY: plain Win32 call without pointers.
+    unsafe {
+        AllowSetForegroundWindow(ASFW_ANY);
+    }
+}
+
+#[cfg(not(windows))]
+pub fn allow_foreground() {}
+
+#[cfg(test)]
+mod tests {
+    /// Touches the real Recycle Bin, so it only runs when asked:
+    /// `cargo test -p backpack-app recycle -- --ignored`.
+    #[test]
+    #[ignore]
+    #[cfg(windows)]
+    fn recycle_moves_files_and_folders_off_the_disk() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let file = tmp.path().join("backpack-recycle-test.txt");
+        let dir = tmp.path().join("backpack-recycle-test-folder");
+        std::fs::write(&file, b"test").unwrap();
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("inside.txt"), b"test").unwrap();
+        super::recycle(&[file.clone(), dir.clone()]).unwrap();
+        assert!(!file.exists() && !dir.exists());
+    }
+}

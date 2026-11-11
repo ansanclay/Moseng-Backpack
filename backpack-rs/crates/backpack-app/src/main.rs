@@ -9,6 +9,7 @@ mod explorer;
 mod ext;
 mod extension;
 mod host;
+mod instance;
 mod logging;
 mod node_overlay;
 mod platform;
@@ -26,6 +27,13 @@ mod wiring;
 pub const ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
 
 fn main() -> eframe::Result {
+    // Files dropped on the app's icon arrive as arguments; when the app is
+    // already running it takes them over and this launch ends here.
+    let launch: Vec<std::path::PathBuf> =
+        std::env::args_os().skip(1).map(std::path::PathBuf::from).filter(|p| p.exists()).collect();
+    if !launch.is_empty() && instance::forward(instance::PORT, &launch) {
+        return Ok(());
+    }
     let settings = backpack_core::settings::AppSettings::load();
     logging::configure(settings.debug_mode);
     let size = [settings.window_width.max(800) as f32, settings.window_height.max(500) as f32];
@@ -40,5 +48,5 @@ fn main() -> eframe::Result {
             .with_icon(eframe::icon_data::from_png_bytes(ICON_PNG).unwrap_or_default()),
         ..Default::default()
     };
-    eframe::run_native("Moseng Backpack", options, Box::new(|cc| Ok(Box::new(app::BackpackApp::new(cc)))))
+    eframe::run_native("Moseng Backpack", options, Box::new(move |cc| Ok(Box::new(app::BackpackApp::new(cc, launch)))))
 }

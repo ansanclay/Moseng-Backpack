@@ -43,6 +43,8 @@ pub struct Explorer {
     focus_search: bool,
     /// Python's compact mode: image-only cards / slim rows.
     compact: bool,
+    /// Items awaiting the Delete confirmation.
+    confirm_delete: Option<Vec<PathBuf>>,
 }
 
 fn cell_path<'a>(mats: &'a [ScannedMaterial], assets: &'a [ScannedAsset], c: Cell) -> &'a Path {
@@ -124,6 +126,7 @@ impl Explorer {
             search_buf: String::new(),
             focus_search: false,
             compact: false,
+            confirm_delete: None,
         }
     }
 
@@ -267,12 +270,13 @@ impl Explorer {
         if ui.ctx().egui_wants_keyboard_input() {
             return;
         }
-        let (select_all, escape, enter, f5) = ui.input(|i| {
+        let (select_all, escape, enter, f5, delete) = ui.input(|i| {
             (
                 i.modifiers.command && i.key_pressed(Key::A),
                 i.key_pressed(Key::Escape),
                 i.key_pressed(Key::Enter),
                 i.key_pressed(Key::F5),
+                i.key_pressed(Key::Delete),
             )
         });
         let Some(pane) = host.panes.get(me) else { return };
@@ -289,6 +293,13 @@ impl Explorer {
         }
         if f5 {
             host.rescan(me);
+        }
+        // Python's Delete key: delete the selection (after confirmation).
+        if delete
+            && let Some(pane) = host.panes.get(me)
+            && !pane.selection().is_empty()
+        {
+            self.confirm_delete = Some(pane.selection().to_vec());
         }
     }
 
@@ -366,10 +377,66 @@ impl Explorer {
         }
         if ui.button("Inspect").clicked() {
             if !selected {
-                host.set_selection(me, vec![path]);
+                host.set_selection(me, vec![path.clone()]);
             }
             host.emit(Event::FocusExtension("inspector"));
             ui.close();
+        }
+        ui.separator();
+        let targets: Vec<PathBuf> = match host.panes.get(me) {
+            Some(p) if selected => p.selection().to_vec(),
+            _ => vec![path.clone()],
+        };
+        let label = format!("Delete ({})…", util::plural(targets.len(), "item", "items"));
+        if ui
+            .add_enabled(!host.job_running(), egui::Button::new(RichText::new(label).color(host.palette.danger)))
+            .clicked()
+        {
+            if !selected {
+                host.set_selection(me, vec![path]);
+            }
+            self.confirm_delete = Some(targets);
+            ui.close();
+        }
+    }
+
+    /// "Delete N items?" — Python's confirmation, with the Recycle Bin.
+    fn delete_dialog(&mut self, ui: &Ui, host: &mut Host, me: &str) {
+        let Some(paths) = self.confirm_delete.clone() else { return };
+        let pal = host.palette;
+        let frame = egui::Frame::new()
+            .fill(pal.bg)
+            .stroke(Stroke::new(1.0, pal.border_hover))
+            .corner_radius(8)
+            .inner_margin(16);
+        let modal = egui::Modal::new(Id::new(("explorer-delete", me))).frame(frame).show(ui.ctx(), |ui| {
+            ui.set_width(380.0);
+            ui.label(RichText::new("Delete").font(theme::bold(13.0)).color(pal.text));
+            ui.add_space(6.0);
+            ui.label(format!(
+                "Delete {} from disk?\n\nThey are moved to the Recycle Bin, together with their metadata.",
+                util::plural(paths.len(), "item", "items")
+            ));
+            if let [one] = paths.as_slice() {
+                ui.add_space(4.0);
+                ui.label(RichText::new(one.display().to_string()).font(theme::mono(10.0)).color(pal.slate));
+            }
+            ui.add_space(10.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.button("Cancel").clicked() {
+                    self.confirm_delete = None;
+                }
+                let delete = egui::Button::new(RichText::new("Delete").font(theme::bold(11.5)).color(Color32::WHITE))
+                    .fill(pal.danger)
+                    .corner_radius(7);
+                if ui.add(delete).clicked() {
+                    host.start_delete(paths.clone());
+                    self.confirm_delete = None;
+                }
+            });
+        });
+        if modal.should_close() {
+            self.confirm_delete = None;
         }
     }
 
@@ -717,6 +784,7 @@ impl Extension for Explorer {
         if ui.ui_contains_pointer() && ui.input(|i| i.pointer.any_pressed()) {
             host.active_explorer = me.to_string();
         }
+        self.delete_dialog(ui, host, me);
         self.toolbar(ui, host, me);
         ui.add_space(4.0);
         let weak = host.palette.weak;

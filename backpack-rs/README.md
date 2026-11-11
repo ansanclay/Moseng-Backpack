@@ -126,8 +126,8 @@ Built-in extensions:
   head*; *3D View* opens the material in the 3D viewer.
 * **3D View** — the selected material on a lit sphere (albedo + normal map,
   key/fill lights, specular highlight); drag to orbit, scroll to zoom.
-* **Importer** — drop files anywhere, detected type and PBR groups,
-  destination folder.
+* **Importer** — drop files anywhere on the window, or on the app's icon
+  (see below); detected type and PBR groups, destination folder.
 * **Synapse** — force-directed graph of the open folder: items link to their
   folders (structure) and to tag hubs (relationships), coloured by type
   (caches pink, `*backup*` folders grey, …). Hover spotlights links; click an
@@ -145,6 +145,17 @@ in the Explorer you used last.
 
 A **loading screen** (Python's splash: icon, title, the current step and an
 accent progress strip) covers the window while the library loads, then fades.
+
+**Dropping files on the app's icon imports them.** Files dropped on the
+executable, a shortcut or a pinned taskbar button start the program with
+those paths; if Backpack is already running, that second launch hands the
+paths to the open window (loopback port 29711) and exits, so they appear in
+its Importer and the window comes to the front. On Windows 11, dragging
+files onto the *running* app's taskbar button raises the window after a
+moment — drop them on it. Nothing is copied until *Import* is pressed.
+
+**Delete** (the Delete key or the Explorer's context menu, after a
+confirmation) moves the selected items and their sidecars to the Recycle Bin.
 
 Open folders **reload by themselves** when files are added, removed or
 renamed in it (700 ms after the last change, like Python's watcher); the
@@ -279,6 +290,11 @@ and the incremental refresh 1.7×.
     Resolution rows other than 8K / 4K / 2K / 1K (e.g. 512) are listed after
     them — Python showed only those four. The tab ✕ appears when the pointer
     is on it (Python faded it in when the tab was hovered).
+22. **Delete goes to the Recycle Bin**, with the item's sidecar, so it can be
+    undone; Python removed the files for good (and left a material's
+    sidecar behind). The app runs as a **single instance**: a second launch
+    with files hands them over instead of opening another window (Python
+    ignored launch arguments).
 
 Kept for parity on purpose: the scanner's folder heuristics, including a quirk
 where a container is mistaken for a material when a child folder name happens
@@ -287,7 +303,6 @@ hides that container's materials. Changing it would change what both apps show.
 
 ## Not ported yet
 
-* **Delete from disk** (Explorer → Delete, with confirmation).
 * Motion details: card entrance animation, smooth wheel scrolling, the tab
   hover nudge, magnetic splitter snapping and the fading drop indicators.
 
@@ -314,7 +329,11 @@ Moseng Backpack을 Rust로 다시 만든 버전입니다. **Explorer가 호스�
 * 시작 시 Python과 같은 로딩 화면(아이콘·단계 설명·진행 막대)이 표시됩니다.
 * 디자인도 Python 앱과 같습니다: 같은 색 토큰과 스타일시트 규칙, 프레임 없는 창과 34px 타이틀바
   (Window 메뉴·Settings·경로·창 버튼), 탭·폴더 트리·Explorer 툴바와 카드·필터 목록·Inspector·
-  Quick-Open 모양. 아직 옮기지 않은 것: Explorer의 디스크 삭제, 일부 애니메이션 효과.
+  Quick-Open 모양. 아직 옮기지 않은 것: 일부 애니메이션 효과.
+* 파일을 앱 아이콘(실행 파일·바로가기·작업표시줄 고정 아이콘)에 끌어다 놓으면 임포터로 들어옵니다.
+  앱이 이미 실행 중이면 새 창을 띄우지 않고 열려 있는 창으로 넘깁니다. Windows 11에서는 실행 중인 앱의
+  작업표시줄 버튼 위로 끌고 가면 창이 앞으로 나오므로 그 창에 놓으면 됩니다.
+* Explorer에서 Delete 키 또는 우클릭 → Delete로 선택 항목을 휴지통으로 보냅니다(확인 후, 사이드카 포함).
 * 열린 폴더의 파일이 바뀌면 0.7초 뒤 자동으로 다시 읽습니다. 설정 창은 Python과 같은 4개 탭
   (General·Project·Appearance·Advanced)이며, Advanced 탭의 *Reset Metadata…*는 확인 후
   `BACKPACK/JSON`의 사이드카를 모두 삭제합니다.

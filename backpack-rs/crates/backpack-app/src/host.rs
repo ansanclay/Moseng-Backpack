@@ -200,6 +200,11 @@ enum JobOutcome {
     ResetMetadata {
         removed: usize,
     },
+    /// Items moved to the Recycle Bin.
+    Delete {
+        count: usize,
+        result: Result<(), String>,
+    },
 }
 
 pub struct Job {
@@ -1184,6 +1189,12 @@ impl Host {
             JobOutcome::ResetMetadata { removed } => {
                 self.status = format!("Reset complete — {removed} metadata file(s) deleted");
             }
+            JobOutcome::Delete { count, result } => {
+                self.status = match result {
+                    Ok(()) => format!("Moved {} to the Recycle Bin", crate::util::plural(count, "item", "items")),
+                    Err(e) => format!("Delete failed: {e}"),
+                };
+            }
             JobOutcome::TagHead { tag, head } => {
                 if let Some(root_path) = self.root.clone() {
                     tags::set_tag_head(&root_path, &mut self.tags, &tag, &head);
@@ -1217,6 +1228,22 @@ impl Host {
             }
             JobOutcome::Downscale { target, report }
         });
+    }
+
+    /// Explorer → Delete (after confirmation): move the items and their
+    /// sidecars to the Recycle Bin, then re-scan. Python deleted the files
+    /// for good; the Recycle Bin keeps it undoable.
+    pub fn start_delete(&mut self, paths: Vec<PathBuf>) {
+        if paths.is_empty() || self.job_running() {
+            return;
+        }
+        let targets = delete_targets(&paths, self.root.as_deref());
+        let count = paths.len();
+        for pane in self.panes.values_mut() {
+            pane.selection.retain(|p| !paths.contains(p));
+            pane.selected.retain(|p| !paths.contains(p));
+        }
+        self.spawn_job("Deleting", move |_| JobOutcome::Delete { count, result: crate::platform::recycle(&targets) });
     }
 
     /// Settings → Advanced → Reset Metadata (after confirmation): delete all
@@ -1306,6 +1333,22 @@ impl Host {
     }
 }
 
+/// What deleting `paths` removes: each item plus its sidecar (a material
+/// folder's or a file's JSON), so restoring from the Recycle Bin brings the
+/// metadata back too. Previews are left for Refresh to clean up.
+fn delete_targets(paths: &[PathBuf], root: Option<&Path>) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for p in paths {
+        let sidecar =
+            if p.is_dir() { meta::json_path_for_material_in(root, p) } else { meta::json_path_for_file_in(root, p) };
+        out.push(p.clone());
+        if sidecar.is_file() && !out.contains(&sidecar) {
+            out.push(sidecar);
+        }
+    }
+    out
+}
+
 /// The deepest tree node whose folder contains `path`.
 fn deepest_node_containing<'a>(tree: &'a FolderNode, path: &Path) -> Option<&'a FolderNode> {
     let mut best: Option<&FolderNode> = None;
@@ -1365,6 +1408,26 @@ mod tests {
         h.unregister_panel("explorer#2");
         assert!(h.pane("explorer#2").is_none());
         assert_eq!(h.explorer_for("inspector#2"), None);
+    }
+
+    #[test]
+    fn deleting_takes_the_sidecars_along() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root_dir = tmp.path().join("BACKPACK");
+        let mat = root_dir.join("ASSETS").join("Materials").join("Rock");
+        let json = root_dir.join("JSON").join("Materials").join("Rock");
+        fs::create_dir_all(&mat).unwrap();
+        fs::create_dir_all(&json).unwrap();
+        let tex = mat.join("rock_albedo.png");
+        fs::write(&tex, b"x").unwrap();
+        fs::write(json.join("rock_albedo.json"), b"{}").unwrap();
+        fs::write(json.join("Rock.json"), b"{}").unwrap();
+        let root = Some(root_dir.as_path());
+        assert_eq!(delete_targets(std::slice::from_ref(&tex), root), vec![tex.clone(), json.join("rock_albedo.json")]);
+        assert_eq!(delete_targets(std::slice::from_ref(&mat), root), vec![mat.clone(), json.join("Rock.json")]);
+        let bare = mat.join("rock_normal.png");
+        fs::write(&bare, b"x").unwrap();
+        assert_eq!(delete_targets(std::slice::from_ref(&bare), root), vec![bare]);
     }
 
     #[test]

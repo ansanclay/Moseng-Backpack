@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::event::Event;
 use crate::extension::{self, Extension, KINDS, Slot};
 use crate::host::{Host, PRIMARY};
+use crate::instance;
 use crate::logging;
 use crate::node_overlay::NodeOverlay;
 use crate::quick_open::QuickOpen;
@@ -89,6 +90,11 @@ pub struct BackpackApp {
     icon: Option<egui::TextureHandle>,
     /// When the title-bar path was copied (green flash).
     path_copied: Option<Instant>,
+    /// Files to offer the Importer once the library is up (launch arguments,
+    /// hand-offs from later launches).
+    pending_import: Vec<PathBuf>,
+    /// Hand-offs from launches with files (see `instance.rs`).
+    inbox: Option<std::sync::mpsc::Receiver<Vec<PathBuf>>>,
 }
 
 #[derive(Clone, Copy)]
@@ -343,7 +349,7 @@ impl TabViewer for Viewer<'_> {
 }
 
 impl BackpackApp {
-    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+    pub fn new(cc: &eframe::CreationContext<'_>, launch: Vec<PathBuf>) -> Self {
         let settings = AppSettings::load();
         theme::install_fonts(&cc.egui_ctx, &settings.font_family, settings.font_size);
         let host = Host::new(&cc.egui_ctx, settings);
@@ -369,6 +375,8 @@ impl BackpackApp {
                 cc.egui_ctx.load_texture("title-icon", color, egui::TextureOptions::LINEAR)
             }),
             path_copied: None,
+            pending_import: launch,
+            inbox: instance::listen(instance::PORT, cc.egui_ctx.clone()),
         }
     }
 
@@ -869,6 +877,21 @@ impl eframe::App for BackpackApp {
             ctx.request_repaint();
         }
         self.host.begin_frame();
+        // Files dropped on the app's icon while it runs: bring the window up.
+        if let Some(rx) = &self.inbox {
+            let before = self.pending_import.len();
+            while let Ok(paths) = rx.try_recv() {
+                self.pending_import.extend(paths);
+            }
+            if self.pending_import.len() > before {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
+        }
+        if matches!(self.stage, Stage::Done) && !self.panels.is_empty() && !self.pending_import.is_empty() {
+            let paths = std::mem::take(&mut self.pending_import);
+            self.host.emit(Event::ImportRequested(paths));
+        }
         if let Some(r) = ctx.input(|i| i.viewport().inner_rect) {
             self.window_size = Some(r.size());
         }
