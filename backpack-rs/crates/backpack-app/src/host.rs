@@ -24,7 +24,7 @@ use backpack_core::tags::{self, TagRegistry};
 use backpack_core::{preview, pyfs, root};
 
 use crate::event::Event;
-use crate::theme::Palette;
+use crate::theme::{Palette, ThemeMode};
 use crate::thumbs::ThumbCache;
 use crate::watcher::FolderWatcher;
 use crate::wiring::{self, Edge, Port};
@@ -226,6 +226,9 @@ pub struct Host {
     pub ctx: egui::Context,
     pub settings: AppSettings,
     pub palette: Palette,
+    /// Built-in palette or the settings' three colours (kept in the app's
+    /// own state, not in the settings shared with the Python app).
+    pub theme: ThemeMode,
     /// `DRIVE:\BACKPACK`
     pub root: Option<PathBuf>,
     pub library: Option<FolderNode>,
@@ -265,11 +268,12 @@ pub struct Host {
 }
 
 impl Host {
-    pub fn new(ctx: &egui::Context, settings: AppSettings) -> Self {
+    pub fn new(ctx: &egui::Context, settings: AppSettings, theme: ThemeMode) -> Self {
         let (scan_tx, scan_rx) = channel();
         Self {
             ctx: ctx.clone(),
-            palette: Palette::from_settings(&settings),
+            palette: Palette::new(theme, &settings),
+            theme,
             settings,
             root: None,
             library: None,
@@ -1061,8 +1065,12 @@ impl Host {
         self.ctx.request_repaint_after(NOTICE_TTL);
     }
 
-    pub fn current_notice(&self) -> Option<&str> {
-        self.notice.as_ref().filter(|(_, at)| at.elapsed() < NOTICE_TTL).map(|(m, _)| m.as_str())
+    /// The current notice with its age and lifetime in seconds (the toast).
+    pub fn notice_age(&self) -> Option<(&str, f32, f32)> {
+        self.notice
+            .as_ref()
+            .filter(|(_, at)| at.elapsed() < NOTICE_TTL)
+            .map(|(m, at)| (m.as_str(), at.elapsed().as_secs_f32(), NOTICE_TTL.as_secs_f32()))
     }
 
     pub fn tag_color(&self, tag: &str) -> egui::Color32 {
@@ -1072,7 +1080,7 @@ impl Host {
             .map(|t| t.color.clone())
             .filter(|c| !c.is_empty())
             .unwrap_or_else(|| backpack_core::patterns::tag_color_for_name(tag));
-        crate::theme::parse_hex(&hex).unwrap_or(self.palette.weak)
+        crate::theme::parse_hex(&hex).unwrap_or(self.palette.muted)
     }
 
     // ── Background jobs ─────────────────────────────────────────────────────
@@ -1380,7 +1388,7 @@ mod tests {
     use super::*;
 
     fn host() -> Host {
-        Host::new(&egui::Context::default(), AppSettings::default())
+        Host::new(&egui::Context::default(), AppSettings::default(), ThemeMode::Default)
     }
 
     #[test]

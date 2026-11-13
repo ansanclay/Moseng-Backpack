@@ -7,8 +7,9 @@ Explorer is the host, and every other panel is an extension plugged into it.**
 It reads and writes exactly the same library files as the Python app, so both
 can be used on the same `BACKPACK` drive.
 
-> Status: on branch `rust-rewrite`. The Python app stays the reference
-> until the Rust app reaches feature parity (see [Not ported yet](#not-ported-yet)).
+> Status: on branch `rust-rewrite`; the redesigned interface described under
+> [Look](#look) is on `rust-ui-redesign`. The Python app stays the reference
+> for behaviour and data (see [Not ported yet](#not-ported-yet)).
 
 ---
 
@@ -68,7 +69,7 @@ restores the last folder and project, and remembers the panel layout.
 ### Panel instances and wiring
 
 Every panel kind can be opened more than once — the **+** at the end of each
-tab bar, or **View → New panel**. The first instance of a kind has the kind as
+tab bar, or **Window → New panel**. The first instance of a kind has the kind as
 its key (`inspector`), duplicates are `inspector#2`, … and show as
 "Inspector 2". As in the Python app, data flows along **wires** between
 instances (`wiring.rs`):
@@ -83,11 +84,11 @@ instances (`wiring.rs`):
 | Explorer | Importer | `target` | the default destination |
 
 The first instances are wired together, so one of each works out of the box;
-duplicates start unwired and independent. Press **Tab** (or View → Panel
-wiring…) to see the panels as nodes over the live layout: left-drag from a
-panel's output (bottom of its tab) to another's input (top) to connect — the
-wire snaps to ports nearby — right-drag across wires to cut them, or
-right-click one. Tab / Esc closes. Panels, layout and wiring are restored on
+duplicates start unwired and independent. Press **Tab** (or Window → Panel
+wiring…) to see the panels as nodes — labelled chips over the dimmed, still
+running layout: left-drag from a panel's output (bottom of its chip) to
+another's input (top) to connect — the wire snaps to ports nearby —
+right-drag across wires to cut them, or right-click one. Tab / Esc closes. Panels, layout and wiring are restored on
 the next launch when *Keep panels after close* is on; closing a duplicate's
 tab discards it.
 
@@ -97,7 +98,7 @@ tab discards it.
 
    ```rust
    pub trait Extension {
-       fn kind(&self) -> &'static str;                    // stable: layout, View menu, instance keys
+       fn kind(&self) -> &'static str;                    // stable: layout, Window menu, instance keys
        fn title(&self, host: &Host, me: &str) -> String;  // tab title
        fn default_slot(&self) -> Slot;                    // Center / Left / LeftBottom / Right / RightBottom / Bottom
        fn ui(&mut self, ui: &mut egui::Ui, host: &mut Host, me: &str);
@@ -108,18 +109,22 @@ tab discards it.
    `me` is the instance key; `host.explorer_for(me)` / `host.pane_for(me)`
    give the Explorer wired into it.
 
-2. Add it to `extension::create()` and `KINDS` (and, if it takes input,
-   a row to `wiring::LINKS`). That's all — it gets a tab in the default layout
-   (and is added to existing saved layouts the first time it appears), View
-   menu entries, the **+** popup, and every event.
+2. Add it to `extension::create()`, `KINDS`, `kind_title()` and
+   `kind_icon()` (and, if it takes input, a row to `wiring::LINKS`). That's
+   all — it gets a tab in the default layout (and is added to existing saved
+   layouts the first time it appears), Window menu entries, the **+** popup,
+   and every event. Build its UI from the components in `widgets.rs` so it
+   looks and moves like the rest.
 
 Built-in extensions:
 
 * **Library** — the BACKPACK folder tree, user sub-folders.
 * **Projects** — open / scaffold a project from the template.
-* **Filter** — tag chips with a virtual *Favorites* tag, resolution chips,
-  complete-PBR-sets switch. Hovering a tag shows its head image; right-click
-  → *Delete tag…* removes it from the open folder's items and the registry.
+* **Filter** — resolution rows, *All / Complete sets only*, and tag rows
+  (✓ = on) with a virtual *Favorites* tag, a tag search and *Top / A–Z*
+  order; what is filtering is summed up at the top with *Clear*. Hovering a
+  tag shows its head image; right-click → *Delete tag…* removes it from the
+  open folder's items and the registry.
 * **Inspector** — preview, file facts, geometry-cache info, map list,
   favorite / rating / tags / notes editing; *Copy as 2K (4K → 2K)*-style
   half-resolution copies of a material; right-click a tag → *Set as tag
@@ -139,12 +144,12 @@ Built-in extensions:
   texture (node in the active RS Material Builder) to *Backpack for Houdini*
   on TCP 29700; connection status is polled every 3 s.
 
-The shell adds **Quick-Open** (Ctrl+K or View → Go to folder…): type part of
-a folder's path to jump there — substring matches first, then fuzzy ones —
+The shell adds **Quick-Open** (Ctrl+K or Window → Go to folder…): type part
+of a folder's path to jump there — substring matches first, then fuzzy ones —
 in the Explorer you used last.
 
-A **loading screen** (Python's splash: icon, title, the current step and an
-accent progress strip) covers the window while the library loads, then fades.
+A **loading screen** (icon, wordmark, the current step and a thin progress
+line) covers the window while the library loads, then fades.
 
 **Dropping files on the app's icon imports them.** Files dropped on the
 executable, a shortcut or a pinned taskbar button start the program with
@@ -163,36 +168,56 @@ app's own sidecar / preview writes never trigger it.
 
 **Settings** has the Python dialog's tabs: *General* (drive, Quixel, keep
 panels), *Project* (active project, new-project template), *Appearance*
-(primary / secondary / background colours, font family and size) and
+(theme, the primary / secondary / background colours, font family and size) and
 *Advanced* (*Reset Metadata…* — deletes every sidecar under `BACKPACK/JSON`
 after confirmation — and *Debug mode*, which logs to the console and
 `~/.moseng_backpack/debug.log`).
 
 ## Look
 
-The app wears the Python app's design (`theme.rs`, `widgets.rs`):
+A warm, neutral dark interface (`theme.rs`, `widgets.rs`, `icons.rs`): one
+page colour, hairline borders, panels as rounded cards with a gap between
+them, a darker inset for inputs and image wells, a lighter pill behind
+whatever is selected, near-white primary buttons, mono for file names and
+numbers, a serif for the few headings.
 
-* **Colours** — the same three settings drive the same tokens as
-  `backpack/ui/theme.py` (`$primary`, `$primary_bg`, `$text_mid`,
-  `$surface_high`, `$border`, …), and `style.qss`'s rules are mapped onto
-  egui: 6 px buttons with a translucent cream fill, cream-tinted inputs,
-  `$surface_high` menus and tooltips with 8 px corners, 3 px scroll bars.
-* **Window** — frameless, with Python's 34 px title bar: icon, *Moseng
-  Backpack*, the **Window** menu, **Settings**, the open folder's path
-  (click to copy) and 44 px minimise / maximise / close buttons (close turns
-  red). Drag the bar to move, double-click to maximise, drag the edges to
-  resize. The status bar is the 10 px mono line with the 3 px sync strip.
-* **Dock** — slim tabs in `$text_low`; the active tab in `$primary_bg`, the
-  focused one in `$surface_focus`; the ✕ shows on hover; `$border`
-  separators that light up in the accent colour.
-* **Panels** — the folder tree's rounded selection bar (accent fill,
-  background-coloured text), `ASSETS` / `PROJECT` headers with **+ Import** /
-  **+ New**, the Explorer toolbar (`N items`, search, Name/Size, ⊞ ☰ ≣,
-  Latest, ↻), cards with the delegate's 10 px corners, cover-cropped images,
-  mono file names, resolution badges, the amber "!" for incomplete sets and
-  tag dots (Ctrl + wheel resizes them, ≣ toggles compact cards), the
-  Filter's RESOLUTION / TAGS lists, the Inspector's section titles and tag
-  pills, Quick-Open's accent-framed palette.
+* **Colours** — every surface is derived from three inputs (page, text,
+  primary) by mixing the page colour toward the text colour, so borders,
+  hovers and selections stay consistent for any trio. *Settings → Appearance
+  → Theme* picks the trio: **Default** (the built-in warm grey — `#262624`,
+  `#EDEBE9`, `#FEFCFD`) or **Custom colours** (Background / Secondary /
+  Primary from the settings shared with the Python app).
+* **Type** — Inter (falling back to Segoe UI Variable / Segoe UI) at 13 px,
+  medium weight for labels and buttons; Cascadia Mono (→ JetBrains Mono →
+  Consolas) for file names, paths and counts; Georgia for the wordmark,
+  dialog titles and empty states. Icons are drawn as lines (no icon font).
+* **Window** — frameless: wordmark, the **Window** menu and **Settings** on
+  the left; the library's top-level sections (All · Materials · Images ·
+  Models · Quixel · Project) as pill tabs in the middle — one click takes
+  the Explorer used last there; **Import** and the window buttons on the
+  right. Drag the bar to move, double-click to maximise, drag the edges to
+  resize. The status line shows what the app is doing, the open folder's
+  path (click to copy) and a thin progress line while a job runs; results
+  appear as a toast in the corner.
+* **Dock** — each tab group is a card; tabs are pills (brightest for the
+  front tab of the card in use); the ✕ shows on the front tab and on the tab
+  under the pointer; drag the gap between cards to resize them.
+* **Explorer** — breadcrumb, search, *Name / Size*, grid or table, compact,
+  *Latest only*, Refresh and a card-size slider (or Ctrl + wheel). Cards
+  share the row's width, crop their image to fill, and carry the resolution
+  and an amber badge for an incomplete PBR set; the table adds Type,
+  Resolution, Tags and Location columns.
+* **Components** (`widgets.rs`) — list rows with an icon and a green ✓ for
+  what is on, collapsible sections (icon, title, count, chevron), pill
+  segments, radio and checkbox rows, outlined badges, tag pills, text and
+  search fields, cards, empty states, dialogs and menus. Every panel is built
+  from these.
+* **Motion** — hover, press and selection fade over 0.12 s; whatever enters
+  or moves eases over 0.18 s: the selection pill slides between segments,
+  sections and the active-filter bar slide open, the ✓ pops in, the cards and
+  rows of a newly opened folder fade in one after another, thumbnails fade in
+  over a pulsing placeholder, dialogs and toasts rise into place, the drop
+  target and the wiring overlay fade in over the dimmed window.
 
 ## Data compatibility with the Python app
 
@@ -253,8 +278,8 @@ and the incremental refresh 1.7×.
 11. **Tag heads are shown** — hovering a tag in the Filter shows its head
     image. Python stored heads but never displayed them.
 12. **Quick-Open** also lists the open project's folders, not only the library's.
-13. Job results (Refresh, Import, downscale, tag edits) appear in the status
-    bar for a few seconds instead of in message boxes.
+13. Job results (Refresh, Import, downscale, tag edits) appear as a toast
+    for a few seconds instead of in message boxes.
 14. **Auto-reload watches the open folder recursively** (changes at any
     depth); Python watched the folder and its direct sub-folders only.
     Changes under `JSON/`, `PREVIEWS/` and hidden entries are ignored.
@@ -275,26 +300,33 @@ and the incremental refresh 1.7×.
     the first Assets panel). Quick-Open and keyboard shortcuts act on the
     Explorer used last. A metadata edit updates every Explorer showing the item.
 18. Closing a duplicate panel discards it (Python hid it and kept it in the
-    saved layout); first instances come back from the View menu.
+    saved layout); first instances come back from the Window menu.
 19. The loading screen is drawn inside the main window (Python opened a
     separate splash window first) and waits up to 3 s for the first folder
     scan before fading out.
 20. **Font** — Python's stylesheet sets every widget to DM Sans → Inter →
     Segoe UI at 12 px, which in practice overrides *Settings → Font*. Here
-    the default family ("Segoe UI") means that same stack, any other family
-    is used as chosen, and the size scales the 12 px base (10 pt = 12 px).
-    File names and paths use DM Mono → JetBrains Mono → Consolas (Python
-    asked for DM Mono and got Qt's fallback where it isn't installed).
-21. Each Explorer keeps a slim breadcrumb row (needed with several
-    Explorers); the title bar shows the path of the Explorer used last.
-    Resolution rows other than 8K / 4K / 2K / 1K (e.g. 512) are listed after
-    them — Python showed only those four. The tab ✕ appears when the pointer
-    is on it (Python faded it in when the tab was hovered).
+    the default family ("Segoe UI") means the design's stack (Inter → Segoe
+    UI Variable → Segoe UI), any other family is used as chosen, and the size
+    scales the 13 px base (10 pt = 13 px). File names and paths use Cascadia
+    Mono → JetBrains Mono → Consolas; headings use Georgia.
+21. Each Explorer keeps a breadcrumb row (needed with several Explorers);
+    the status line shows the path of the Explorer used last. Resolution
+    rows other than 8K / 4K / 2K / 1K (e.g. 512) are listed after them —
+    Python showed only those four.
 22. **Delete goes to the Recycle Bin**, with the item's sidecar, so it can be
     undone; Python removed the files for good (and left a material's
     sidecar behind). The app runs as a **single instance**: a second launch
     with files hands them over instead of opening another window (Python
     ignored launch arguments).
+23. **The look is its own.** The Python app's design was ported first
+    (`rust-rewrite`) and then replaced by the one under [Look](#look). The
+    three colour settings shared with Python apply only in the *Custom
+    colours* theme; the theme choice — like the panel layout — is kept in
+    the app's own state, so `settings.json` stays exactly as Python writes
+    it. Not in Python: the section pills and Import button in the title bar,
+    toasts, the table view's columns, a new folder's items always starting
+    from the top.
 
 Kept for parity on purpose: the scanner's folder heuristics, including a quirk
 where a container is mistaken for a material when a child folder name happens
@@ -303,8 +335,8 @@ hides that container's materials. Changing it would change what both apps show.
 
 ## Not ported yet
 
-* Motion details: card entrance animation, smooth wheel scrolling, the tab
-  hover nudge, magnetic splitter snapping and the fading drop indicators.
+* Motion details of the Python dock: its wheel-scrolling curve, the tab
+  hover nudge, magnetic splitter snapping and the fading tab-drop indicators.
 
 ---
 
@@ -317,19 +349,26 @@ Moseng Backpack을 Rust로 다시 만든 버전입니다. **Explorer가 호스�
 `BACKPACK` 드라이브에서 함께 쓸 수 있습니다.
 
 * 실행: `cargo run --release -p backpack-app` · 테스트: `cargo test -p backpack-core`
-* 익스텐션 추가: `src/ext/`에 `Extension` 트레이트를 구현하고 `extension::builtin()`에 등록하면
-  기본 레이아웃 탭·View 메뉴·이벤트 수신이 자동으로 붙습니다.
+* 익스텐션 추가: `src/ext/`에 `Extension` 트레이트를 구현하고 `extension::create()`·`KINDS`에 등록하면
+  기본 레이아웃 탭·Window 메뉴·이벤트 수신이 자동으로 붙습니다. UI는 `widgets.rs`의 컴포넌트로 만듭니다.
 * 검증: Python 회귀 하네스 31개 전부 통과, 실제 라이브러리(파일 22,479개) 스캔 결과가 Python과
   필드 단위로 동일, Refresh 결과 사이드카가 바이트 단위로 동일, Synapse 그래프가 노드·엣지 단위로 동일,
   Houdini 전송 페이로드가 동일, 해상도 다운스케일 결과(파일·픽셀 크기)가 동일, 태그 대표 이미지 기록이 동일.
 * Ctrl+K로 폴더 바로가기(Quick-Open), 3D View 패널에서 머티리얼을 구체로 확인할 수 있습니다.
-* 모든 패널은 여러 개 열 수 있습니다(탭 바의 **+** 또는 View → New panel). **Tab** 키를 누르면 패널이
-  노드로 표시되고, 출력 포트(탭 아래)에서 입력 포트(탭 위)로 드래그해 연결하거나 오른쪽 드래그로 끊어
-  어떤 Library/Filter가 어떤 Explorer를, 어떤 Explorer가 어떤 Inspector·Synapse 등을 구동할지 정합니다.
-* 시작 시 Python과 같은 로딩 화면(아이콘·단계 설명·진행 막대)이 표시됩니다.
-* 디자인도 Python 앱과 같습니다: 같은 색 토큰과 스타일시트 규칙, 프레임 없는 창과 34px 타이틀바
-  (Window 메뉴·Settings·경로·창 버튼), 탭·폴더 트리·Explorer 툴바와 카드·필터 목록·Inspector·
-  Quick-Open 모양. 아직 옮기지 않은 것: 일부 애니메이션 효과.
+* 모든 패널은 여러 개 열 수 있습니다(탭 바의 **+** 또는 Window → New panel). **Tab** 키를 누르면 패널이
+  이름표가 붙은 노드로 표시되고, 출력 포트(노드 아래)에서 입력 포트(노드 위)로 드래그해 연결하거나 오른쪽
+  드래그로 끊어 어떤 Library/Filter가 어떤 Explorer를, 어떤 Explorer가 어떤 Inspector·Synapse 등을
+  구동할지 정합니다.
+* 시작 시 로딩 화면(아이콘·워드마크·단계 설명·얇은 진행선)이 표시됩니다.
+* 디자인(브랜치 `rust-ui-redesign`): 따뜻한 중성 톤의 다크 UI입니다. 페이지 한 가지 색 위에 헤어라인
+  테두리의 둥근 카드 패널, 선택 항목 뒤의 밝은 필(pill), 흰색에 가까운 기본 버튼, 파일명·숫자는 모노,
+  제목은 세리프. 타이틀바 가운데에는 라이브러리 섹션(All·Materials·Images·Models·Quixel·Project)이
+  필 탭으로 있고 오른쪽에 Import 버튼이 있습니다. 작업 결과는 구석의 토스트로 알려 줍니다.
+  *Settings → Appearance → Theme*에서 **Default**(기본 웜 그레이) 또는 **Custom colours**(Python
+  앱과 공유하는 3색)를 고릅니다. 이 선택은 앱 자체 상태에만 저장되어 `settings.json`은 그대로입니다.
+* 애니메이션: 호버·선택은 0.12초 페이드, 등장·이동은 0.18초 이징 — 선택 필이 미끄러지고, 섹션이
+  접히고 펼쳐지며, 폴더를 열면 카드가 차례로 떠오르고, 썸네일·대화상자·토스트·드롭 영역이 부드럽게
+  나타납니다.
 * 파일을 앱 아이콘(실행 파일·바로가기·작업표시줄 고정 아이콘)에 끌어다 놓으면 임포터로 들어옵니다.
   앱이 이미 실행 중이면 새 창을 띄우지 않고 열려 있는 창으로 넘깁니다. Windows 11에서는 실행 중인 앱의
   작업표시줄 버튼 위로 끌고 가면 창이 앞으로 나오므로 그 창에 놓으면 됩니다.

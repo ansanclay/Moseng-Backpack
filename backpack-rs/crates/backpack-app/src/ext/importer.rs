@@ -12,6 +12,9 @@ use egui::{RichText, Ui};
 use crate::event::Event;
 use crate::extension::{Extension, Slot};
 use crate::host::Host;
+use crate::icons::{self, Icon};
+use crate::theme;
+use crate::widgets::{Kind, button, caption, divider, empty_state, radio_row, section, text_field};
 
 #[derive(Default)]
 pub struct Importer {
@@ -97,71 +100,97 @@ impl Extension for Importer {
     fn ui(&mut self, ui: &mut Ui, host: &mut Host, me: &str) {
         let pal = host.palette;
         ui.horizontal(|ui| {
-            if ui.button("Add files…").clicked()
+            ui.spacing_mut().item_spacing.x = 5.0;
+            if button(ui, &pal, Kind::Outline, Some(Icon::Plus), "Add files").clicked()
                 && let Some(files) = rfd::FileDialog::new().set_title("Select files to import").pick_files()
             {
                 self.set_sources(files, host, me);
             }
-            if ui.button("Add folder…").clicked()
+            if button(ui, &pal, Kind::Outline, Some(Icon::Folder), "Add folder").clicked()
                 && let Some(dir) = rfd::FileDialog::new().set_title("Select a folder to import").pick_folder()
             {
                 self.set_sources(vec![dir], host, me);
             }
-            if self.plan.is_some() && ui.button("Clear").clicked() {
+            if self.plan.is_some() && button(ui, &pal, Kind::Ghost, None, "Clear").clicked() {
                 self.clear();
             }
         });
         let Some(plan) = &self.plan else {
-            ui.add_space(12.0);
-            ui.label(RichText::new("Drop files or folders anywhere on the window to import them.").color(pal.weak));
+            empty_state(
+                ui,
+                &pal,
+                Icon::Download,
+                "Nothing to import yet",
+                "Drop files or folders anywhere on the window, or on the app's icon.",
+            );
             return;
         };
 
-        ui.add_space(4.0);
-        ui.label(format!("{} file(s) from {} source(s)", plan.files.len(), plan.sources.len()));
+        ui.add_space(8.0);
+        let summary = format!(
+            "{} from {}",
+            crate::util::plural(plan.files.len(), "file", "files"),
+            crate::util::plural(plan.sources.len(), "source", "sources")
+        );
+        ui.label(RichText::new(summary).font(theme::medium(13.0)).color(pal.text));
         for f in plan.files.iter().take(6) {
-            ui.label(RichText::new(pyfs::file_name(f)).small().color(pal.weak));
+            ui.add(
+                egui::Label::new(RichText::new(pyfs::file_name(f)).font(theme::mono(11.0)).color(pal.muted)).truncate(),
+            );
         }
         if plan.files.len() > 6 {
-            ui.label(RichText::new(format!("… {} more", plan.files.len() - 6)).small().color(pal.weak));
+            ui.label(RichText::new(format!("… {} more", plan.files.len() - 6)).size(11.5).color(pal.faint));
         }
 
-        ui.add_space(6.0);
-        ui.label(RichText::new("Import as").strong());
+        ui.spacing_mut().item_spacing.y = 0.0;
+        divider(ui, &pal);
+        caption(ui, &pal, "Import as");
+        ui.add_space(4.0);
         let mut kind = self.kind.unwrap_or(plan.auto_kind);
-        ui.horizontal_wrapped(|ui| {
-            for k in [ImportKind::Material, ImportKind::Texture, ImportKind::Gobo, ImportKind::Other] {
-                let label =
-                    if k == plan.auto_kind { format!("{} (detected)", k.label()) } else { k.label().to_string() };
-                ui.radio_value(&mut kind, k, label);
+        for k in [ImportKind::Material, ImportKind::Texture, ImportKind::Gobo, ImportKind::Other] {
+            let detected = (k == plan.auto_kind).then_some("detected");
+            if radio_row(ui, &pal, k.label(), k.label(), detected, kind == k).clicked() {
+                kind = k;
             }
-        });
+        }
         self.kind = Some(kind);
 
         if kind == ImportKind::Material {
+            ui.add_space(4.0);
             if plan.groups.is_empty() {
-                ui.label(RichText::new("No PBR groups detected — each source becomes one material.").color(pal.weak));
-            } else {
-                egui::CollapsingHeader::new(format!("{} material(s)", plan.groups.len())).default_open(true).show(
-                    ui,
-                    |ui| {
-                        for (name, maps) in &plan.groups {
-                            let known = import::known_maps(maps);
-                            let subs: Vec<&str> = map_detector::sort_maps(maps)
-                                .iter()
-                                .map(|(k, _)| map_detector::label_for(k).unwrap_or("other"))
-                                .collect();
-                            let mark = if known >= 2 { "✓" } else { "⚠" };
-                            ui.label(format!("{mark} {name}"));
-                            ui.label(RichText::new(subs.join(", ")).small().color(pal.weak));
-                        }
-                    },
+                ui.label(
+                    RichText::new("No PBR groups detected — each source becomes one material.")
+                        .size(11.5)
+                        .color(pal.muted),
                 );
+            } else {
+                section(ui, &pal, "groups", Icon::Layers, "Materials", Some(plan.groups.len()), true, |ui| {
+                    for (name, maps) in &plan.groups {
+                        let known = import::known_maps(maps);
+                        let subs: Vec<&str> = map_detector::sort_maps(maps)
+                            .iter()
+                            .map(|(k, _)| map_detector::label_for(k).unwrap_or("other"))
+                            .collect();
+                        let (rect, _) =
+                            ui.allocate_exact_size(egui::vec2(ui.available_width(), 40.0), egui::Sense::hover());
+                        let (icon, tint) = if known >= 2 { (Icon::Check, pal.ok) } else { (Icon::Alert, pal.warn) };
+                        let p = ui.painter();
+                        icons::paint(p, icon, egui::pos2(rect.left() + 15.0, rect.top() + 13.0), 13.0, tint);
+                        let x = rect.left() + 30.0;
+                        let w = rect.right() - x;
+                        let name_g = crate::util::truncated(p, name, theme::mono(12.0), pal.text, w);
+                        p.galley(egui::pos2(x, rect.top() + 4.0), name_g, pal.text);
+                        let maps_g =
+                            crate::util::truncated(p, &subs.join(", "), egui::FontId::proportional(11.0), pal.muted, w);
+                        p.galley(egui::pos2(x, rect.top() + 21.0), maps_g, pal.muted);
+                    }
+                });
             }
         }
 
-        ui.add_space(6.0);
-        ui.label(RichText::new("Destination").strong());
+        divider(ui, &pal);
+        caption(ui, &pal, "Destination");
+        ui.add_space(4.0);
         let targets = host.import_targets();
         let current_label = self
             .dest
@@ -171,7 +200,7 @@ impl Extension for Importer {
             .unwrap_or_else(|| "Choose a folder…".into());
         egui::ComboBox::from_id_salt("import-dest")
             .selected_text(current_label)
-            .width(ui.available_width().min(320.0))
+            .width(ui.available_width().min(340.0))
             .show_ui(ui, |ui| {
                 for (path, label, _) in &targets {
                     let selected = self.dest.as_ref().is_some_and(|d| pyfs::same_path(d, path));
@@ -180,33 +209,34 @@ impl Extension for Importer {
                     }
                 }
             });
-        ui.horizontal(|ui| {
-            ui.label("Sub-folder");
-            ui.add(
-                egui::TextEdit::singleline(&mut self.subfolder)
-                    .hint_text("optional, e.g. SOURCE_Poliigon")
-                    .desired_width(180.0),
-            );
-        });
+        ui.add_space(6.0);
+        let width = ui.available_width().min(340.0);
+        text_field(ui, &mut self.subfolder, "Sub-folder (optional), e.g. SOURCE_Poliigon", width);
         let final_dest = self.dest.as_ref().map(|d| {
             let sub = self.subfolder.trim().trim_matches(|c| c == '/' || c == '\\');
             if sub.is_empty() { d.clone() } else { d.join(sub) }
         });
         if let Some(d) = &final_dest {
-            ui.label(RichText::new(format!("→ {}", d.display())).small().color(pal.weak));
+            ui.add_space(6.0);
+            ui.add(
+                egui::Label::new(RichText::new(format!("→ {}", d.display())).font(theme::mono(10.5)).color(pal.muted))
+                    .truncate(),
+            );
         }
 
-        ui.add_space(8.0);
+        ui.add_space(12.0);
         let can = final_dest.is_some() && !host.job_running() && !plan.files.is_empty();
-        let label = format!("Import {} file(s)", plan.files.len());
-        if ui.add_enabled(can, egui::Button::new(RichText::new(label).strong())).clicked()
+        let label = format!("Import {}", crate::util::plural(plan.files.len(), "file", "files"));
+        let go = ui.add_enabled_ui(can, |ui| button(ui, &pal, Kind::Primary, Some(Icon::Download), &label)).inner;
+        if go.clicked()
             && let (Some(plan), Some(dest)) = (self.plan.take(), final_dest)
         {
             host.start_import(plan, kind, dest);
             self.kind = None;
         }
         if host.job_running() {
-            ui.label(RichText::new("A background job is running…").small().color(pal.weak));
+            ui.add_space(4.0);
+            ui.label(RichText::new("A background job is running…").size(11.5).color(pal.muted));
         }
     }
 }

@@ -9,6 +9,7 @@ mod explorer;
 mod ext;
 mod extension;
 mod host;
+mod icons;
 mod instance;
 mod logging;
 mod node_overlay;

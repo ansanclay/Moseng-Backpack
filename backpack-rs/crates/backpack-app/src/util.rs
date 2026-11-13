@@ -47,17 +47,6 @@ pub fn truncated(painter: &egui::Painter, text: &str, font: FontId, color: Color
     painter.layout_job(job)
 }
 
-/// Expand/collapse triangle, painted (the UI fonts lack ▸/▾).
-pub fn chevron(painter: &egui::Painter, center: egui::Pos2, open: bool, size: f32, color: Color32) {
-    let s = size / 2.0;
-    let pts = if open {
-        vec![center + egui::vec2(-s, -s * 0.5), center + egui::vec2(s, -s * 0.5), center + egui::vec2(0.0, s * 0.6)]
-    } else {
-        vec![center + egui::vec2(-s * 0.5, -s), center + egui::vec2(-s * 0.5, s), center + egui::vec2(s * 0.6, 0.0)]
-    };
-    painter.add(egui::Shape::convex_polygon(pts, color, egui::Stroke::NONE));
-}
-
 pub fn plural(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }

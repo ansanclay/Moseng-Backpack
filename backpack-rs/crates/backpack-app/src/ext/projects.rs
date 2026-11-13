@@ -1,17 +1,20 @@
 //! Projects: open or scaffold a project folder and browse it in the Explorer.
 
+use std::path::Path;
+
 use egui::{RichText, Ui};
 
 use crate::event::Event;
 use crate::extension::{Extension, Slot};
 use crate::host::{Host, Source};
+use crate::icons::Icon;
 use crate::theme;
 use crate::util;
-use crate::widgets::{folder_tree, primary_button, section_title};
+use crate::widgets::{Kind, button, caption, empty_state, folder_tree, text_field};
 
 #[derive(Default)]
 pub struct Projects {
-    /// The "+ New" name form is open.
+    /// The "New" name form is open.
     creating: bool,
     new_name: String,
     error: Option<String>,
@@ -38,57 +41,50 @@ impl Extension for Projects {
 
     fn ui(&mut self, ui: &mut Ui, host: &mut Host, me: &str) {
         let pal = host.palette;
-        // Python's header row: "PROJECT" + Open + "+ New".
-        ui.horizontal(|ui| {
-            ui.add_space(8.0);
-            section_title(ui, &pal, "Project");
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if primary_button(ui, &pal, "+ New").on_hover_text("Create a new project from your template").clicked()
-                {
-                    self.creating = !self.creating;
-                    self.error = None;
-                }
-                let open =
-                    egui::Button::new(RichText::new("Open").size(11.0).color(pal.text_low)).frame_when_inactive(false);
-                if ui.add(open).on_hover_text("Open an existing project folder").clicked()
-                    && let Some(dir) = rfd::FileDialog::new().set_title("Open Project Folder").pick_folder()
-                {
-                    host.open_project(dir);
-                }
-            });
-        });
-        // Project name / hint line.
-        let name = host
-            .project_root
-            .as_ref()
-            .map(|p| backpack_core::pyfs::file_name(p))
-            .unwrap_or_else(|| "No project open".into());
-        ui.horizontal(|ui| {
-            ui.add_space(8.0);
-            ui.label(RichText::new(name).font(theme::mono(11.0)).color(pal.slate));
+        // The open project, and the actions on it.
+        if let Some(root) = host.project_root.clone() {
+            ui.label(RichText::new(backpack_core::pyfs::file_name(&root)).font(theme::medium(13.5)).color(pal.text));
+            ui.add(
+                egui::Label::new(RichText::new(root.display().to_string()).font(theme::mono(10.5)).color(pal.faint))
+                    .truncate(),
+            );
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            if button(ui, &pal, Kind::Outline, Some(Icon::Folder), "Open")
+                .on_hover_text("Open an existing project folder")
+                .clicked()
+                && let Some(dir) = rfd::FileDialog::new().set_title("Open Project Folder").pick_folder()
+            {
+                host.open_project(dir);
+            }
+            if button(ui, &pal, Kind::Outline, Some(Icon::Plus), "New")
+                .on_hover_text("Create a new project from your template")
+                .clicked()
+            {
+                self.creating = !self.creating;
+                self.error = None;
+            }
             if let Some(root) = host.project_root.clone() {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let small = |t: &str| {
-                        egui::Button::new(RichText::new(t).size(10.5).color(pal.text_low)).frame_when_inactive(false)
-                    };
-                    if ui.add(small("Close")).clicked() {
-                        host.close_project();
-                    }
-                    if ui.add(small("Reload")).clicked() {
-                        host.reload_project_tree();
-                    }
-                    if ui.add(small("Reveal")).on_hover_text(root.display().to_string()).clicked() {
-                        util::open_path(&root);
-                    }
-                });
+                if button(ui, &pal, Kind::Ghost, None, "Reveal").clicked() {
+                    util::open_path(&root);
+                }
+                if button(ui, &pal, Kind::Ghost, None, "Reload").clicked() {
+                    host.reload_project_tree();
+                }
+                if button(ui, &pal, Kind::Ghost, None, "Close").clicked() {
+                    host.close_project();
+                }
             }
         });
         if self.creating {
+            ui.add_space(4.0);
+            caption(ui, &pal, "New project");
             ui.horizontal(|ui| {
-                ui.add_space(8.0);
-                ui.add(egui::TextEdit::singleline(&mut self.new_name).hint_text("Project name").desired_width(150.0));
-                let ok = !self.new_name.trim().is_empty();
-                if ui.add_enabled(ok, egui::Button::new("Create in…")).clicked()
+                text_field(ui, &mut self.new_name, "Project name", 170.0);
+                let named = !self.new_name.trim().is_empty();
+                let create = ui.add_enabled_ui(named, |ui| button(ui, &pal, Kind::Primary, None, "Create in…")).inner;
+                if create.clicked()
                     && let Some(parent) =
                         rfd::FileDialog::new().set_title("Choose location for the new project").pick_folder()
                 {
@@ -102,20 +98,26 @@ impl Extension for Projects {
                 }
             });
             if let Some(e) = &self.error {
-                ui.colored_label(pal.danger, e);
+                ui.label(RichText::new(e).color(pal.danger));
+            }
+            ui.label(RichText::new("Template folders").size(11.5).color(pal.muted));
+            for t in &host.settings.project_template {
+                ui.label(RichText::new(format!("  {t}")).font(theme::mono(10.5)).color(pal.faint));
             }
         }
-        ui.add_space(4.0);
+        ui.add_space(6.0);
         let Some(tree) = host.project.as_ref() else {
-            ui.add_space(8.0);
-            ui.label(RichText::new("Template folders:").small().color(pal.text_low));
-            for t in &host.settings.project_template {
-                ui.label(RichText::new(format!("  {t}")).font(theme::mono(10.5)).color(pal.slate));
-            }
+            empty_state(
+                ui,
+                &pal,
+                Icon::Folder,
+                "No project open",
+                "Open a project folder, or create one from your template.",
+            );
             return;
         };
-        let current = host.source_selection(me).map(|p| p.to_path_buf());
-        let action = folder_tree(ui, &pal, tree, current.as_deref(), false);
+        let current = host.source_selection(me).map(Path::to_path_buf);
+        let action = folder_tree(ui, &pal, tree, current.as_deref(), me, false);
         if let Some(path) = action.reveal {
             util::open_path(&path);
         }

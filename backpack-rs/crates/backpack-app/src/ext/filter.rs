@@ -1,19 +1,24 @@
-//! Filter: tag chips (AND, with a virtual "Favorites" tag), resolution
-//! chips and a "complete PBR sets only" switch. Each instance has its own
-//! state and filters the Explorers it is wired into; its chips list what the
-//! (first) of those Explorers contains.
+//! Filter: resolution, PBR-set and tag filters (tags AND together, with a
+//! virtual "Favorites" tag). Each instance has its own state and filters
+//! the Explorers it is wired into; its lists describe what the (first) of
+//! those Explorers contains.
 
 use std::collections::HashMap;
 
 use backpack_core::filter::FAVORITES_TAG;
 use backpack_core::resolution::{RESOLUTION_ORDER, detect_resolution_tag};
-use egui::{RichText, Ui};
+use egui::collapsing_header::CollapsingState;
+use egui::{Id, RichText, Ui};
 
 use crate::event::Event;
 use crate::extension::{Extension, Slot};
 use crate::host::Host;
+use crate::icons::Icon;
 use crate::theme;
-use crate::widgets::{filter_row, section_title};
+use crate::widgets::{
+    Kind, Row, Seg, button, card_image, divider, list_row, menu, menu_item, modal, modal_title, radio_row,
+    search_field, section, segmented,
+};
 use crate::wiring::Port;
 
 #[derive(Default)]
@@ -27,49 +32,41 @@ pub struct Filter {
     /// Tag list order: by name instead of by count.
     sort_az: bool,
     search: String,
+    /// The count the active-filters bar shows (kept while it slides shut).
+    active_shown: usize,
 }
 
-/// Hover card for a tag chip: its head image (if one was set) and usage.
+/// Hover card for a tag: its head image (if one was set) and usage.
 fn tag_tooltip(ui: &mut Ui, host: &mut Host, tag: &str, count: usize) {
-    ui.label(RichText::new(tag).strong());
-    ui.label(RichText::new(crate::util::plural(count, "item", "items")).color(host.palette.weak));
+    let pal = host.palette;
+    ui.label(RichText::new(tag).font(theme::medium(13.0)).color(pal.text));
+    ui.label(RichText::new(crate::util::plural(count, "item", "items")).size(11.5).color(pal.muted));
     let head = host.tags.get(tag).filter(|i| !i.head_path.is_empty()).cloned();
     let (Some(info), Some(root)) = (head, host.root.clone()) else {
         ui.label(
             RichText::new("No tag head — in the Inspector, right-click a tag → Set as tag head.")
-                .small()
-                .color(host.palette.weak),
+                .size(11.5)
+                .color(pal.muted),
         );
         return;
     };
     let source = root.join(&info.head_path);
     let cache = (!info.head_preview.is_empty()).then(|| root.join(&info.head_preview));
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(160.0, 160.0), egui::Sense::hover());
-    ui.painter().rect_filled(rect, 4.0, host.palette.thumb_bg);
-    match host.thumbs.get(&source, cache.as_deref(), crate::thumbs::GRID_PX) {
-        crate::thumbs::Thumb::Ready(id, size) => {
-            let r = crate::util::fit_rect(size, rect.shrink(3.0));
-            ui.painter().image(
-                id,
-                r,
-                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                egui::Color32::WHITE,
-            );
-        }
-        _ => {
-            ui.painter().text(
-                rect.center(),
-                egui::Align2::CENTER_CENTER,
-                "…",
-                egui::FontId::proportional(16.0),
-                host.palette.weak,
-            );
-        }
-    }
-    ui.label(RichText::new(backpack_core::pyfs::file_name(&source)).small().color(host.palette.weak));
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(168.0, 168.0), egui::Sense::hover());
+    card_image(
+        ui.painter(),
+        &pal,
+        &mut host.thumbs,
+        rect,
+        egui::CornerRadius::same(7),
+        Some(&source),
+        cache.as_deref(),
+        "",
+    );
+    ui.label(RichText::new(backpack_core::pyfs::file_name(&source)).font(theme::mono(10.5)).color(pal.muted));
 }
 
-/// The Explorer whose content this Filter's chips describe.
+/// The Explorer whose content this Filter's lists describe.
 fn fed_explorer(host: &Host, me: &str) -> Option<String> {
     host.targets_of(me, Port::Filter).into_iter().find(|e| host.pane(e).is_some())
 }
@@ -109,7 +106,7 @@ impl Filter {
         tags.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.to_lowercase().cmp(&b.0.to_lowercase())));
         self.tags = tags;
         let mut resolutions: Vec<(String, usize)> = res.into_iter().collect();
-        // Largest first, as Python's `_RES_ORDER` (8K, 4K, 2K, 1K).
+        // Largest first (8K, 4K, 2K, 1K, …).
         resolutions.sort_by_key(|(r, _)| std::cmp::Reverse(RESOLUTION_ORDER.iter().position(|o| o == r)));
         self.resolutions = resolutions;
     }
@@ -153,117 +150,171 @@ impl Extension for Filter {
         let pal = host.palette;
         let Some(mut state) = host.filter_state(me).cloned() else { return };
         let mut changed = false;
+        ui.spacing_mut().item_spacing.y = 0.0;
         if fed_explorer(host, me).is_none() {
             ui.label(
                 RichText::new("Not wired to an Explorer — press Tab and connect this Filter to one.")
-                    .small()
-                    .color(pal.weak),
+                    .size(11.5)
+                    .color(pal.muted),
             );
-            ui.add_space(4.0);
+            ui.add_space(6.0);
         }
-
-        // ── RESOLUTION ──
-        ui.add_space(4.0);
-        section_title(ui, &pal, "Resolution");
-        ui.add_space(2.0);
-        for (r, n) in &self.resolutions {
-            if filter_row(ui, &pal, &format!("{r}  {n}"), None, state.resolutions.contains(r)).clicked() {
-                toggle(&mut state.resolutions, r);
-                changed = true;
-            }
-        }
-        if self.resolutions.is_empty() {
-            ui.label(RichText::new("No resolution tags in file names.").size(10.5).color(pal.text_low));
-        }
-        ui.add_space(2.0);
-        changed |= ui
-            .checkbox(&mut state.complete_only, RichText::new("Complete sets only").size(11.0).color(pal.text_low))
-            .on_hover_text(format!(
-                "Hide material folders missing albedo, normal or roughness ({} incomplete here)",
-                self.incomplete
-            ))
-            .changed();
-
-        // ── TAGS ──
-        ui.add_space(10.0);
-        ui.horizontal(|ui| {
-            section_title(ui, &pal, "Tags");
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let label = if self.sort_az { "A–Z" } else { "Top" };
-                let sort = egui::Button::new(RichText::new(label).font(theme::bold(9.0)).color(pal.text_low))
-                    .fill(egui::Color32::TRANSPARENT)
-                    .stroke(egui::Stroke::new(1.0, pal.border))
-                    .corner_radius(4);
-                if ui.add(sort).on_hover_text("Sort tags by count or name").clicked() {
-                    self.sort_az = !self.sort_az;
-                }
-            });
-        });
-        ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Filter tags…").desired_width(f32::INFINITY));
+        // What is filtering, with a way out: slides open while anything is.
         let n_active = state.tags.len() + state.resolutions.len() + usize::from(state.complete_only);
         if n_active > 0 {
+            self.active_shown = n_active;
+        }
+        let mut bar = CollapsingState::load_with_default_open(ui.ctx(), ui.id().with("active-bar"), false);
+        bar.set_open(n_active > 0);
+        bar.show_body_unindented(ui, |ui| {
             ui.horizontal(|ui| {
-                let text = format!("{n_active} filter{} active", if n_active > 1 { "s" } else { "" });
-                ui.label(RichText::new(text).font(theme::bold(10.0)).color(pal.text_mid));
+                ui.add_space(8.0);
+                let n = self.active_shown;
+                let text = format!("{n} filter{} active", if n > 1 { "s" } else { "" });
+                ui.label(RichText::new(text).font(theme::medium(12.0)).color(pal.text_2));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let clear = egui::Button::new(RichText::new("Clear").font(theme::bold(10.0)).color(pal.accent))
-                        .frame(false);
-                    if ui.add(clear).clicked() {
+                    if button(ui, &pal, Kind::Ghost, Some(Icon::X), "Clear").clicked() {
                         state = Default::default();
                         changed = true;
                     }
                 });
             });
-        }
-        ui.add_space(2.0);
-        let q = self.search.trim().to_lowercase();
-        let wanted = |t: &str| q.is_empty() || t.to_lowercase().contains(&q);
-        // Python lists the virtual "Favorites" tag only when something is a favorite.
-        let favorites_on = state.tags.iter().any(|t| t == FAVORITES_TAG);
-        if (self.favorites > 0 || favorites_on) && wanted(FAVORITES_TAG) {
-            let r = filter_row(ui, &pal, &format!("★ Favorites  {}", self.favorites), Some(pal.gold), favorites_on);
-            if r.clicked() {
-                toggle(&mut state.tags, FAVORITES_TAG);
-                changed = true;
-            }
-        }
-        let mut rows: Vec<&(String, usize)> = self.tags.iter().filter(|(t, _)| wanted(t)).collect();
-        if self.sort_az {
-            rows.sort_by_key(|(t, _)| t.to_lowercase());
-        }
-        for (tag, n) in rows {
-            let active = state.tags.contains(tag);
-            let color = host.tag_color(tag);
-            let r = filter_row(ui, &pal, &format!("{tag}  {n}"), Some(color), active);
-            if r.clicked() {
-                toggle(&mut state.tags, tag);
-                changed = true;
-            }
-            r.context_menu(|ui| {
-                if ui.button(format!("Delete tag “{tag}”…")).clicked() {
-                    self.confirm_delete = Some(tag.clone());
-                    ui.close();
-                }
-            });
-            r.on_hover_ui(|ui| tag_tooltip(ui, host, tag, *n));
-        }
-        // Active tags not present in this folder stay removable.
-        for tag in state.tags.clone() {
-            if tag != FAVORITES_TAG && !self.tags.iter().any(|(t, _)| *t == tag) {
-                let color = host.tag_color(&tag);
-                if filter_row(ui, &pal, &format!("{tag}  0"), Some(color), true).clicked() {
-                    toggle(&mut state.tags, &tag);
+            divider(ui, &pal);
+        });
+
+        section(ui, &pal, (me, "res"), Icon::Frame, "Resolution", Some(self.resolutions.len()), true, |ui| {
+            for (r, n) in &self.resolutions {
+                let on = state.resolutions.contains(r);
+                let count = n.to_string();
+                let row = Row {
+                    label: r,
+                    trailing: Some(&count),
+                    selected: on,
+                    check: Some(on),
+                    indent: 22.0,
+                    ..Default::default()
+                };
+                if list_row(ui, &pal, ("res", r), row).clicked() {
+                    toggle(&mut state.resolutions, r);
                     changed = true;
                 }
             }
-        }
-        if self.tags.is_empty() {
-            ui.label(
-                RichText::new("No tags in this folder yet — add them in the Inspector.").size(10.5).color(pal.text_low),
-            );
-        } else if !q.is_empty() && !self.tags.iter().any(|(t, _)| wanted(t)) {
-            ui.label(RichText::new("No tags match your filter.").size(10.5).color(pal.text_low));
-        }
+            if self.resolutions.is_empty() {
+                ui.label(RichText::new("       No resolution tags in file names.").size(11.5).color(pal.muted));
+            }
+            ui.add_space(4.0);
+        });
+        divider(ui, &pal);
+
+        section(ui, &pal, (me, "pbr"), Icon::Layers, "PBR sets", None, true, |ui| {
+            if radio_row(ui, &pal, "all", "All", None, !state.complete_only).clicked() && state.complete_only {
+                state.complete_only = false;
+                changed = true;
+            }
+            let hidden = format!("{} incomplete", self.incomplete);
+            if radio_row(ui, &pal, "complete", "Complete sets only", Some(&hidden), state.complete_only)
+                .on_hover_text("Hide material folders missing albedo, normal or roughness")
+                .clicked()
+                && !state.complete_only
+            {
+                state.complete_only = true;
+                changed = true;
+            }
+            ui.add_space(4.0);
+        });
+        divider(ui, &pal);
+
+        section(ui, &pal, (me, "tags"), Icon::Tag, "Tags", Some(self.tags.len()), true, |ui| {
+            ui.add_space(2.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let sorts = [Seg::Text("Top"), Seg::Text("A–Z")];
+                let width = (ui.available_width() - 104.0).max(60.0);
+                search_field(ui, &pal, Id::new(("filter-tags", me)), &mut self.search, "Find a tag…", width);
+                if let Some(i) = segmented(ui, &pal, ("tag-sort", me), &sorts, Some(usize::from(self.sort_az)), true) {
+                    self.sort_az = i == 1;
+                }
+            });
+            ui.add_space(6.0);
+            let q = self.search.trim().to_lowercase();
+            let wanted = |t: &str| q.is_empty() || t.to_lowercase().contains(&q);
+            // The virtual "Favorites" tag, when something is a favorite.
+            let favorites_on = state.tags.iter().any(|t| t == FAVORITES_TAG);
+            if (self.favorites > 0 || favorites_on) && wanted(FAVORITES_TAG) {
+                let count = self.favorites.to_string();
+                let row = Row {
+                    dot: Some(pal.gold),
+                    label: "Favorites",
+                    trailing: Some(&count),
+                    selected: favorites_on,
+                    check: Some(favorites_on),
+                    indent: 2.0,
+                    ..Default::default()
+                };
+                if list_row(ui, &pal, "favorites", row).clicked() {
+                    toggle(&mut state.tags, FAVORITES_TAG);
+                    changed = true;
+                }
+            }
+            let mut rows: Vec<&(String, usize)> = self.tags.iter().filter(|(t, _)| wanted(t)).collect();
+            if self.sort_az {
+                rows.sort_by_key(|(t, _)| t.to_lowercase());
+            }
+            for (tag, n) in rows {
+                let on = state.tags.contains(tag);
+                let count = n.to_string();
+                let row = Row {
+                    dot: Some(host.tag_color(tag)),
+                    label: tag,
+                    trailing: Some(&count),
+                    selected: on,
+                    check: Some(on),
+                    indent: 2.0,
+                    ..Default::default()
+                };
+                let r = list_row(ui, &pal, ("tag", tag), row);
+                if r.clicked() {
+                    toggle(&mut state.tags, tag);
+                    changed = true;
+                }
+                r.context_menu(|ui| {
+                    menu(ui, 220.0);
+                    if menu_item(ui, &pal, Icon::Trash, &format!("Delete tag “{tag}”…"), true) {
+                        self.confirm_delete = Some(tag.clone());
+                    }
+                });
+                r.on_hover_ui(|ui| tag_tooltip(ui, host, tag, *n));
+            }
+            // Active tags not present in this folder stay removable.
+            for tag in state.tags.clone() {
+                if tag != FAVORITES_TAG && !self.tags.iter().any(|(t, _)| *t == tag) {
+                    let row = Row {
+                        dot: Some(host.tag_color(&tag)),
+                        label: &tag,
+                        trailing: Some("0"),
+                        selected: true,
+                        check: Some(true),
+                        indent: 2.0,
+                        ..Default::default()
+                    };
+                    if list_row(ui, &pal, ("gone", &tag), row).clicked() {
+                        toggle(&mut state.tags, &tag);
+                        changed = true;
+                    }
+                }
+            }
+            let hint = if self.tags.is_empty() {
+                "No tags in this folder yet — add them in the Inspector."
+            } else if !q.is_empty() && !self.tags.iter().any(|(t, _)| wanted(t)) {
+                "No tag matches."
+            } else {
+                ""
+            };
+            if !hint.is_empty() {
+                ui.add_space(4.0);
+                ui.label(RichText::new(hint).size(11.5).color(pal.muted));
+            }
+        });
 
         if changed {
             if let Some(f) = host.filter_state_mut(me) {
@@ -273,25 +324,26 @@ impl Extension for Filter {
         }
 
         if let Some(tag) = self.confirm_delete.clone() {
-            let modal = egui::Modal::new(egui::Id::new(("delete-tag", me))).show(ui.ctx(), |ui| {
-                ui.set_width(380.0);
-                ui.label(RichText::new("Delete tag").strong());
-                ui.add_space(4.0);
-                ui.label(format!(
-                    "Remove “{tag}” from every item in the open folders and from the tag list?\n\nThis cannot be undone."
-                ));
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    if ui.button(RichText::new("Delete").color(pal.danger)).clicked() {
+            let resp = modal(ui.ctx(), &pal, Id::new(("delete-tag", me)), 400.0, |ui| {
+                modal_title(ui, &pal, &format!("Delete tag “{tag}”?"));
+                ui.label(
+                    RichText::new(
+                        "It is removed from every item in the open folders and from the tag list. This cannot be undone.",
+                    )
+                    .color(pal.text_2),
+                );
+                ui.add_space(14.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if button(ui, &pal, Kind::Danger, Some(Icon::Trash), "Delete tag").clicked() {
                         host.delete_tag(&tag);
                         self.confirm_delete = None;
                     }
-                    if ui.button("Cancel").clicked() {
+                    if button(ui, &pal, Kind::Ghost, None, "Cancel").clicked() {
                         self.confirm_delete = None;
                     }
                 });
             });
-            if modal.should_close() {
+            if resp.should_close() {
                 self.confirm_delete = None;
             }
         }

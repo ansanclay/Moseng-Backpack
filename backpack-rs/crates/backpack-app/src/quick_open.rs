@@ -1,13 +1,16 @@
-//! Quick-Open (Ctrl+K): jump to any folder of the library or the open
-//! project by typing part of its path — port of the Python palette.
-//! Substring matches rank first (by position, then length), then
-//! subsequence ("fuzzy") matches; ↑/↓ move, Enter jumps, Esc closes.
+//! Quick-Open (Ctrl+K): a command palette that jumps to any folder of the
+//! library or the open project by typing part of its path. Substring
+//! matches rank first (by position, then length), then subsequence
+//! ("fuzzy") matches; ↑/↓ move, Enter jumps, Esc closes.
 
 use std::path::PathBuf;
 
-use egui::{Align2, Id, Key, Modal, RichText, vec2};
+use egui::{Align2, Color32, Id, Key, Modal, RichText, Sense, Stroke, vec2};
 
 use crate::host::Host;
+use crate::icons::{self, Icon};
+use crate::theme;
+use crate::widgets::{Row, appear, list_row};
 
 const MAX_RESULTS: usize = 200;
 
@@ -107,55 +110,83 @@ impl QuickOpen {
         let mut chosen: Option<PathBuf> = enter.then(|| results.get(self.selected).map(|(_, p)| p.clone())).flatten();
 
         let pal = host.palette;
-        let area = Modal::default_area(Id::new("quick-open")).anchor(Align2::CENTER_TOP, vec2(0.0, 80.0));
-        // Python's #quickOpen: $surface_mid card, primary border, 10 px radius.
+        let id = Id::new("quick-open");
+        // The palette drops in from just above its place.
+        let t = appear(ctx, id.with("appear"), theme::BASE);
+        let area = Modal::default_area(id).anchor(Align2::CENTER_TOP, vec2(0.0, 96.0 - (1.0 - t) * 10.0));
         let frame = egui::Frame::new()
-            .fill(pal.surface_mid)
-            .stroke(egui::Stroke::new(1.0, pal.accent))
-            .corner_radius(10)
-            .inner_margin(12);
-        let modal = Modal::new(Id::new("quick-open")).area(area).frame(frame).show(ctx, |ui| {
-            ui.set_width(560.0);
-            let edit = ui.add(
-                egui::TextEdit::singleline(&mut self.query)
-                    .hint_text("Jump to folder…")
-                    .font(egui::FontId::proportional(14.0))
-                    .background_color(pal.bg)
-                    .margin(egui::Margin::symmetric(10, 7))
-                    .desired_width(f32::INFINITY),
-            );
-            if self.focus {
-                edit.request_focus();
-                self.focus = false;
-            }
-            if edit.changed() {
-                self.selected = 0;
-            }
-            ui.add_space(6.0);
-            if results.is_empty() {
-                ui.label(RichText::new("No matching folder.").color(host.palette.weak));
-            }
-            egui::ScrollArea::vertical().max_height(380.0).auto_shrink([false, true]).show(ui, |ui| {
-                // Full-width, left-aligned, one-line rows (QListWidget items).
-                ui.with_layout(egui::Layout::top_down_justified(egui::Align::LEFT), |ui| {
-                    for (i, (label, path)) in results.iter().enumerate() {
-                        let on = i == self.selected;
-                        let text =
-                            RichText::new(label).size(12.0).color(if on { pal.primary_hover } else { pal.text_mid });
-                        let row = egui::Button::selectable(on, text)
-                            .wrap_mode(egui::TextWrapMode::Truncate)
-                            .min_size(vec2(0.0, 26.0));
-                        let r = ui.add(row);
-                        if i == self.selected && (up || down) {
-                            r.scroll_to_me(None);
-                        }
-                        if r.clicked() {
-                            chosen = Some(path.clone());
-                        }
+            .fill(pal.raised)
+            .stroke(Stroke::new(1.0, pal.border))
+            .corner_radius(12)
+            .inner_margin(0)
+            .shadow(egui::Shadow { offset: [0, 14], blur: 40, spread: 0, color: Color32::from_black_alpha(140) });
+        let modal =
+            Modal::new(id).area(area).frame(frame).backdrop_color(Color32::from_black_alpha(130)).show(ctx, |ui| {
+                ui.set_width(580.0);
+                ui.spacing_mut().item_spacing.y = 0.0;
+                // The query: a bare field with a magnifier.
+                let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), 48.0), Sense::hover());
+                icons::paint(
+                    ui.painter(),
+                    Icon::Search,
+                    egui::pos2(row.left() + 22.0, row.center().y),
+                    15.0,
+                    pal.muted,
+                );
+                let field =
+                    egui::Rect::from_min_max(egui::pos2(row.left() + 42.0, row.top()), row.max - vec2(14.0, 0.0));
+                let layout = egui::Layout::left_to_right(egui::Align::Center);
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(field).layout(layout));
+                let edit = child.add(
+                    egui::TextEdit::singleline(&mut self.query)
+                        .frame(egui::Frame::NONE)
+                        .hint_text(RichText::new("Jump to a folder…").color(pal.faint))
+                        .font(egui::FontId::proportional(15.0))
+                        .text_color(pal.text)
+                        .desired_width(field.width()),
+                );
+                if self.focus {
+                    edit.request_focus();
+                    self.focus = false;
+                }
+                if edit.changed() {
+                    self.selected = 0;
+                }
+                ui.painter().hline(row.x_range(), row.bottom() - 0.5, Stroke::new(1.0, pal.border));
+
+                egui::Frame::new().inner_margin(egui::Margin::symmetric(6, 6)).show(ui, |ui| {
+                    if results.is_empty() {
+                        ui.add_space(14.0);
+                        ui.vertical_centered(|ui| ui.label(RichText::new("No folder matches.").color(pal.muted)));
+                        ui.add_space(14.0);
                     }
+                    egui::ScrollArea::vertical().max_height(372.0).auto_shrink([false, true]).show(ui, |ui| {
+                        for (i, (label, path)) in results.iter().enumerate() {
+                            let on = i == self.selected;
+                            let row = Row { icon: Some(Icon::Folder), label, selected: on, ..Default::default() };
+                            let r = list_row(ui, &pal, i, row);
+                            if on && (up || down) {
+                                r.scroll_to_me(None);
+                            }
+                            if r.clicked() {
+                                chosen = Some(path.clone());
+                            }
+                        }
+                    });
                 });
+
+                // What the keys do.
+                let (foot, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
+                ui.painter().hline(foot.x_range(), foot.top() + 0.5, Stroke::new(1.0, pal.border));
+                let hint = format!("↑ ↓  move      Enter  open      Esc  close      {} folders", self.entries.len());
+                ui.painter().text(
+                    egui::pos2(foot.left() + 16.0, foot.center().y),
+                    Align2::LEFT_CENTER,
+                    hint,
+                    egui::FontId::proportional(11.0),
+                    pal.faint,
+                );
             });
-        });
         if let Some(path) = chosen {
             // In the Explorer the user worked in last.
             let exp = host.active_explorer.clone();

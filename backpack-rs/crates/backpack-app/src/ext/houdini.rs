@@ -12,14 +12,16 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use backpack_core::houdini;
-use egui::{Color32, RichText, Ui};
+use egui::{RichText, Ui};
 use serde_json::Value;
 
 use crate::extension::{Extension, Slot};
 use crate::host::{Host, Item};
+use crate::icons::Icon;
+use crate::theme;
 use crate::util;
+use crate::widgets::{Kind, Tone, badge, button};
 
-const GREEN: Color32 = Color32::from_rgb(0x22, 0xC5, 0x5E);
 const OFFLINE_HELP: &str = "Backpack for Houdini is not running.\n\
                             In Houdini, open the Backpack shelf and press Start Backpack.";
 
@@ -66,11 +68,11 @@ impl Houdini {
                 let text = match s.kind {
                     SendKind::Material => {
                         let node = resp.get("node").and_then(Value::as_str).unwrap_or("");
-                        if node.is_empty() { "✓ Building".to_string() } else { format!("✓ Building · {node}") }
+                        if node.is_empty() { "Building".to_string() } else { format!("Building · {node}") }
                     }
                     SendKind::Image => match resp.get("message").and_then(Value::as_str) {
-                        Some(m) if !m.is_empty() => format!("✓ {m}"),
-                        _ => "✓ Added to Builder".to_string(),
+                        Some(m) if !m.is_empty() => m.to_string(),
+                        _ => "Added to Builder".to_string(),
                     },
                 };
                 (text, true)
@@ -117,11 +119,14 @@ impl Extension for Houdini {
         let online = self.online.load(Ordering::Relaxed);
 
         ui.horizontal(|ui| {
-            let (dot, text) = if online { (GREEN, "Houdini: connected") } else { (pal.weak, "Houdini: offline") };
-            ui.label(RichText::new("●").color(dot));
-            ui.label(RichText::new(text).color(dot));
+            if online {
+                badge(ui, &pal, Some(Icon::Check), "Connected", Tone::Ok);
+            } else {
+                badge(ui, &pal, None, "Offline", Tone::Neutral);
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new(format!("127.0.0.1:{}", houdini::PORT)).small().color(pal.weak));
+                let address = format!("127.0.0.1:{}", houdini::PORT);
+                ui.label(RichText::new(address).font(theme::mono(10.5)).color(pal.faint));
             });
         });
 
@@ -133,42 +138,35 @@ impl Extension for Houdini {
             [one] => match pane.and_then(|p| p.item(one)) {
                 Some(Item::Material(m)) => Some((
                     SendKind::Material,
-                    format!("{} · {}", m.name, util::plural(m.maps.len(), "map", "maps")),
-                    "⬡ Build RS Material",
+                    m.name.clone(),
+                    util::plural(m.maps.len(), "map", "maps"),
+                    "Build RS Material",
                 )),
                 Some(Item::Asset(a)) if a.asset_type == "texture" => {
                     let sub = if a.sub_type.is_empty() { "albedo" } else { a.sub_type.as_str() };
-                    Some((SendKind::Image, format!("{} · {sub}", a.filename), "→ Add to RS Builder"))
+                    Some((SendKind::Image, a.filename.clone(), sub.to_string(), "Add to RS Builder"))
                 }
                 _ => None,
             },
             _ => None,
         };
-        ui.add_space(4.0);
+        ui.add_space(6.0);
         match &target {
-            Some((_, label, _)) => {
-                ui.label(RichText::new(label).strong());
+            Some((_, name, detail, _)) => {
+                ui.add(egui::Label::new(RichText::new(name).font(theme::mono(12.5)).color(pal.text)).truncate());
+                ui.label(RichText::new(detail).size(11.5).color(pal.muted));
             }
             None => {
-                ui.label(RichText::new("Select one material or texture in the Explorer.").color(pal.weak));
+                ui.label(RichText::new("Select one material or texture in the Explorer.").color(pal.muted));
             }
         }
 
         let busy = self.sending.is_some();
-        if let Some((kind, _, button)) = target {
-            let text = if busy { "↑ Sending…" } else { button };
-            // Python's #houdiniBtn: $primary_bg, primary border and text; dim when disabled.
-            let enabled = online && !busy;
-            let button = if enabled {
-                egui::Button::new(RichText::new(text).size(11.0).color(pal.primary_hover))
-                    .fill(pal.accent_bg)
-                    .stroke(egui::Stroke::new(1.0, pal.accent))
-            } else {
-                egui::Button::new(RichText::new(text).size(11.0).color(pal.text_low))
-                    .fill(pal.bg)
-                    .stroke(egui::Stroke::new(1.0, pal.border))
-            };
-            let r = ui.add_enabled(enabled, button.corner_radius(5));
+        if let Some((kind, _, _, action)) = target {
+            ui.add_space(6.0);
+            let text = if busy { "Sending…" } else { action };
+            let r =
+                ui.add_enabled_ui(online && !busy, |ui| button(ui, &pal, Kind::Primary, Some(Icon::Send), text)).inner;
             let r = if online { r } else { r.on_disabled_hover_text(OFFLINE_HELP) };
             if r.clicked() {
                 let payload = match pane.and_then(|p| p.item(&selected[0])) {
@@ -185,16 +183,18 @@ impl Extension for Houdini {
             if *ok && age > Duration::from_secs(4) {
                 self.result = None;
             } else {
-                ui.add_space(4.0);
-                ui.colored_label(if *ok { GREEN } else { pal.danger }, msg);
+                ui.add_space(6.0);
                 if *ok {
+                    badge(ui, &pal, Some(Icon::Check), msg, Tone::Ok);
                     ui.ctx().request_repaint_after(Duration::from_secs(4).saturating_sub(age));
+                } else {
+                    ui.label(RichText::new(msg).size(11.5).color(pal.danger));
                 }
             }
         }
         if !online && self.result.is_none() {
-            ui.add_space(4.0);
-            ui.label(RichText::new(OFFLINE_HELP).small().color(pal.weak));
+            ui.add_space(6.0);
+            ui.label(RichText::new(OFFLINE_HELP).size(11.5).color(pal.muted));
         }
     }
 }

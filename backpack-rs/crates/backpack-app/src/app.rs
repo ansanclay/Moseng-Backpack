@@ -1,10 +1,12 @@
-//! The app shell: menu, status bar, the dock of panel instances (the first
-//! Explorer at its centre), the wiring overlay (Tab), the Settings window,
-//! the startup screen and the per-frame event dispatch.
+//! The app shell: title bar, status line, the dock of panel instances as
+//! cards (the first Explorer at its centre), toasts, the wiring overlay
+//! (Tab), the Settings window, the startup screen and the per-frame event
+//! dispatch.
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use backpack_core::pyfs;
 use backpack_core::settings::AppSettings;
 use egui::{Color32, Rect, RichText, Stroke, Ui};
 use egui_dock::tab_viewer::OnCloseResponse;
@@ -14,13 +16,17 @@ use serde::{Deserialize, Serialize};
 use crate::event::Event;
 use crate::extension::{self, Extension, KINDS, Slot};
 use crate::host::{Host, PRIMARY};
+use crate::icons::{self, Icon};
 use crate::instance;
 use crate::logging;
 use crate::node_overlay::NodeOverlay;
 use crate::quick_open::QuickOpen;
 use crate::settings_ui::{Outcome, SettingsWindow};
 use crate::splash::Splash;
-use crate::theme::{self, Palette};
+use crate::theme::{self, Palette, ThemeMode, mix};
+use crate::widgets::{
+    Kind, Row, Seg, button, caption, divider, fade, list_row, menu, menu_item, segmented, segmented_width,
+};
 use crate::wiring::{self, Edge};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -52,6 +58,8 @@ const KNOWN_KEY: &str = "known_extensions_v1";
 const PANELS_KEY: &str = "panel_instances_v1";
 /// The wiring between instances.
 const WIRING_KEY: &str = "panel_wiring_v1";
+/// Built-in palette or the settings' colours.
+const THEME_KEY: &str = "theme_v1";
 
 struct Panel {
     key: String,
@@ -86,10 +94,13 @@ pub struct BackpackApp {
     dock_rect: Rect,
     splash: Option<Splash>,
     stage: Stage,
-    /// 16 px app icon for the title bar.
+    /// The app icon for the title bar.
     icon: Option<egui::TextureHandle>,
-    /// When the title-bar path was copied (green flash).
+    /// When the status-bar path was copied (green flash).
     path_copied: Option<Instant>,
+    /// The status bar's progress line, eased toward the job's progress.
+    progress: f32,
+    job_was_running: bool,
     /// Files to offer the Importer once the library is up (launch arguments,
     /// hand-offs from later launches).
     pending_import: Vec<PathBuf>,
@@ -105,30 +116,29 @@ enum WindowGlyph {
     Close,
 }
 
-/// A 44 × 34 window button: transparent, `rgba(255,255,255,22)` on hover
-/// (`#c42b1c` with a white glyph for Close), glyphs drawn in `$text_mid`.
+/// Height of the title bar and of the status bar.
+const TITLE_H: f32 = 40.0;
+const STATUS_H: f32 = 24.0;
+
+/// A window button: bare glyph, a fill that fades in under the pointer
+/// (red for Close).
 fn window_button(ui: &mut Ui, pal: &Palette, glyph: WindowGlyph, tip: &str) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(44.0, 34.0), egui::Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(46.0, TITLE_H), egui::Sense::click());
     let close = matches!(glyph, WindowGlyph::Close);
-    let (hover, pressed) = (resp.hovered(), resp.is_pointer_button_down_on());
-    let bg = match (close, hover, pressed) {
-        (true, _, true) => Some(Color32::from_rgb(0xA8, 0x27, 0x1A)),
-        (true, true, _) => Some(Color32::from_rgb(0xC4, 0x2B, 0x1C)),
-        (false, _, true) => Some(theme::white(pal.bg, 33)),
-        (false, true, _) => Some(theme::white(pal.bg, 22)),
-        _ => None,
+    let h = fade(ui.ctx(), resp.id.with("h"), resp.hovered());
+    let down = resp.is_pointer_button_down_on();
+    let fill = if close {
+        Color32::from_rgb(0xC4, 0x2B, 0x1C)
+    } else if down {
+        pal.selected
+    } else {
+        pal.hover
     };
     let painter = ui.painter();
-    if let Some(bg) = bg {
-        painter.rect_filled(rect, 0.0, bg);
+    if h > 0.0 {
+        painter.rect_filled(rect, 0.0, fill.gamma_multiply(h));
     }
-    let color = if close && hover {
-        Color32::WHITE
-    } else if hover {
-        pal.text
-    } else {
-        pal.text_mid
-    };
+    let color = if close { mix(pal.muted, Color32::WHITE, h) } else { mix(pal.muted, pal.text, h) };
     let stroke = Stroke::new(1.0, color);
     let c = rect.center();
     match glyph {
@@ -136,19 +146,14 @@ fn window_button(ui: &mut Ui, pal: &Palette, glyph: WindowGlyph, tip: &str) -> e
             painter.hline((c.x - 5.0)..=(c.x + 5.0), c.y, stroke);
         }
         WindowGlyph::Maximize => {
-            painter.rect_stroke(
-                egui::Rect::from_center_size(c, egui::vec2(9.0, 9.0)),
-                1.0,
-                stroke,
-                egui::StrokeKind::Inside,
-            );
+            painter.rect_stroke(Rect::from_center_size(c, egui::vec2(9.0, 9.0)), 1.5, stroke, egui::StrokeKind::Inside);
         }
         WindowGlyph::Restore => {
-            let back = egui::Rect::from_center_size(c + egui::vec2(2.0, -2.0), egui::vec2(8.0, 8.0));
-            let front = egui::Rect::from_center_size(c + egui::vec2(-1.0, 1.0), egui::vec2(8.0, 8.0));
-            painter.rect_stroke(back, 1.0, stroke, egui::StrokeKind::Inside);
-            painter.rect_filled(front, 1.0, bg.unwrap_or(pal.bg));
-            painter.rect_stroke(front, 1.0, stroke, egui::StrokeKind::Inside);
+            let back = Rect::from_center_size(c + egui::vec2(2.0, -2.0), egui::vec2(8.0, 8.0));
+            let front = Rect::from_center_size(c + egui::vec2(-1.0, 1.0), egui::vec2(8.0, 8.0));
+            painter.rect_stroke(back, 1.5, stroke, egui::StrokeKind::Inside);
+            painter.rect_filled(front, 1.5, mix(pal.bg, fill, h));
+            painter.rect_stroke(front, 1.5, stroke, egui::StrokeKind::Inside);
         }
         WindowGlyph::Close => {
             let d = 4.5;
@@ -157,6 +162,25 @@ fn window_button(ui: &mut Ui, pal: &Palette, glyph: WindowGlyph, tip: &str) -> e
         }
     }
     resp.on_hover_text(tip)
+}
+
+/// A rounded rectangle's outline as a closed polyline (for dashed strokes).
+fn rounded_outline(rect: Rect, r: f32) -> Vec<egui::Pos2> {
+    let corners = [
+        (egui::pos2(rect.right() - r, rect.top() + r), -90.0),
+        (egui::pos2(rect.right() - r, rect.bottom() - r), 0.0),
+        (egui::pos2(rect.left() + r, rect.bottom() - r), 90.0),
+        (egui::pos2(rect.left() + r, rect.top() + r), 180.0),
+    ];
+    let mut pts = Vec::with_capacity(4 * 9 + 1);
+    for (c, start) in corners {
+        for i in 0..=8 {
+            let a = (start + 90.0 * i as f32 / 8.0_f32).to_radians();
+            pts.push(c + egui::vec2(a.cos(), a.sin()) * r);
+        }
+    }
+    pts.push(pts[0]);
+    pts
 }
 
 fn slot_of(panels: &[Panel], key: &str) -> Slot {
@@ -290,6 +314,8 @@ struct Viewer<'a> {
     host: &'a mut Host,
     panels: &'a mut [Panel],
     tab_rects: &'a mut Vec<(String, Rect)>,
+    /// The tab in front in each card.
+    front: &'a [String],
     closed: &'a mut Vec<String>,
     added: &'a mut Vec<(NodePath, &'static str)>,
 }
@@ -317,6 +343,27 @@ impl TabViewer for Viewer<'_> {
 
     fn on_tab_button(&mut self, tab: &mut Tab, response: &egui::Response) {
         self.tab_rects.push((tab.key().to_string(), response.rect));
+        if !self.is_closeable(tab) {
+            return;
+        }
+        // The ✕ fades in on the front tab and on the tab under the pointer
+        // (where the dock's own, brighter one takes over).
+        let close = Rect::from_center_size(
+            egui::pos2(response.rect.right() - 12.0, response.rect.center().y),
+            egui::vec2(24.0, 24.0),
+        );
+        let over = response.contains_pointer();
+        let front = self.front.iter().any(|k| k == tab.key());
+        let t = fade(&response.ctx, response.id.with("close-x"), front || over);
+        let on_it = response.ctx.pointer_hover_pos().is_some_and(|p| close.contains(p));
+        if t > 0.0 && !(over && on_it) {
+            let pal = self.host.palette;
+            let x = Rect::from_center_size(close.center(), egui::vec2(9.0, 9.0));
+            let stroke = Stroke::new(1.0, if over { pal.muted } else { pal.faint }.gamma_multiply(t));
+            let painter = response.ctx.layer_painter(response.layer_id).with_clip_rect(response.interact_rect);
+            painter.line_segment([x.left_top(), x.right_bottom()], stroke);
+            painter.line_segment([x.right_top(), x.left_bottom()], stroke);
+        }
     }
 
     fn is_closeable(&self, tab: &Tab) -> bool {
@@ -325,7 +372,7 @@ impl TabViewer for Viewer<'_> {
 
     fn on_close(&mut self, tab: &mut Tab) -> OnCloseResponse {
         // Duplicates are discarded; first instances keep their state and
-        // come back from the View menu.
+        // come back from the Window menu.
         if tab.key().contains('#') {
             self.closed.push(tab.key().to_string());
         }
@@ -333,12 +380,17 @@ impl TabViewer for Viewer<'_> {
     }
 
     fn add_popup(&mut self, ui: &mut Ui, path: NodePath) {
-        ui.set_min_width(140.0);
-        ui.label(RichText::new("Add panel here").small().weak());
+        let pal = self.host.palette;
+        menu(ui, 180.0);
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.add_space(8.0);
+            caption(ui, &pal, "Add a panel here");
+        });
+        ui.add_space(4.0);
         for kind in KINDS {
-            if ui.button(extension::kind_title(kind)).clicked() {
+            if menu_item(ui, &pal, extension::kind_icon(kind), extension::kind_title(kind), false) {
                 self.added.push((path, kind));
-                ui.close();
             }
         }
     }
@@ -352,7 +404,8 @@ impl BackpackApp {
     pub fn new(cc: &eframe::CreationContext<'_>, launch: Vec<PathBuf>) -> Self {
         let settings = AppSettings::load();
         theme::install_fonts(&cc.egui_ctx, &settings.font_family, settings.font_size);
-        let host = Host::new(&cc.egui_ctx, settings);
+        let mode: ThemeMode = cc.storage.and_then(|s| eframe::get_value(s, THEME_KEY)).unwrap_or_default();
+        let host = Host::new(&cc.egui_ctx, settings, mode);
         host.palette.apply(&cc.egui_ctx);
         let mut splash = Splash::new(&cc.egui_ctx);
         splash.set_status("Preparing workspace…", 0.15);
@@ -369,12 +422,14 @@ impl BackpackApp {
             splash: Some(splash),
             stage: Stage::Begin,
             icon: image::load_from_memory(crate::ICON_PNG).ok().map(|img| {
-                let img = img.resize(32, 32, image::imageops::FilterType::Lanczos3).to_rgba8();
+                let img = img.resize(48, 48, image::imageops::FilterType::Lanczos3).to_rgba8();
                 let size = [img.width() as usize, img.height() as usize];
                 let color = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
                 cc.egui_ctx.load_texture("title-icon", color, egui::TextureOptions::LINEAR)
             }),
             path_copied: None,
+            progress: 0.0,
+            job_was_running: false,
             pending_import: launch,
             inbox: instance::listen(instance::PORT, cc.egui_ctx.clone()),
         }
@@ -514,7 +569,7 @@ impl BackpackApp {
     }
 
     fn open_settings(&mut self) {
-        self.settings_window = Some(SettingsWindow::new(&self.host.settings));
+        self.settings_window = Some(SettingsWindow::new(&self.host.settings, self.host.theme));
     }
 
     /// Bring a kind's first instance to the front, re-opening its tab.
@@ -567,47 +622,63 @@ impl BackpackApp {
 
     // ── Chrome ──────────────────────────────────────────────────────────────
 
-    /// The Window menu (Python: panel toggles + Reset Layout).
+    /// The Window menu: navigation tools, the panels (✓ = open), new panels.
     fn window_menu(&mut self, ui: &mut Ui) {
-        ui.set_min_width(190.0);
-        if ui.button("Go to folder…    Ctrl+K").clicked() {
+        let pal = self.host.palette;
+        menu(ui, 232.0);
+        let tool = |icon, label, key| Row { icon: Some(icon), label, trailing: Some(key), ..Default::default() };
+        if list_row(ui, &pal, "goto", tool(Icon::Search, "Go to folder…", "Ctrl K")).clicked() {
             self.quick_open.toggle(&self.host);
-            ui.close();
         }
-        if ui.button("Panel wiring…    Tab").clicked() {
+        if list_row(ui, &pal, "wiring", tool(Icon::Link, "Panel wiring…", "Tab")).clicked() {
             self.overlay.toggle();
-            ui.close();
         }
-        ui.separator();
+        divider(ui, &pal);
         for kind in KINDS.iter().filter(|k| **k != PRIMARY) {
-            let mut open = self.dock.find_tab(&Tab::of(kind)).is_some();
-            if ui.checkbox(&mut open, extension::kind_title(kind)).clicked() {
+            let open = self.dock.find_tab(&Tab::of(kind)).is_some();
+            let row = Row {
+                icon: Some(extension::kind_icon(kind)),
+                label: extension::kind_title(kind),
+                check: Some(open),
+                ..Default::default()
+            };
+            if list_row(ui, &pal, kind, row).clicked() {
                 if open {
-                    self.focus_kind(kind);
-                } else {
                     self.close_tab(kind);
+                } else {
+                    self.focus_kind(kind);
                 }
             }
         }
-        ui.separator();
-        ui.menu_button("New panel", |ui| {
+        divider(ui, &pal);
+        // Another instance of a kind (the same list as a tab bar's +).
+        let new = Row { icon: Some(Icon::Plus), label: "New panel", ..Default::default() };
+        let new = list_row(ui, &pal, "new", new);
+        icons::chevron(
+            ui.painter(),
+            new.rect.right_center() - egui::vec2(14.0, 0.0),
+            8.0,
+            -std::f32::consts::FRAC_PI_2,
+            pal.muted,
+        );
+        egui::containers::menu::SubMenu::new().show(ui, &new, |ui| {
+            menu(ui, 170.0);
             for kind in KINDS {
-                if ui.button(extension::kind_title(kind)).clicked() {
+                if menu_item(ui, &pal, extension::kind_icon(kind), extension::kind_title(kind), false) {
                     let key = self.new_instance(kind);
                     place_tab(&mut self.dock, &self.panels, &key, true);
-                    ui.close();
                 }
             }
         });
-        if ui.button("Reset Layout").clicked() {
+        if menu_item(ui, &pal, Icon::Refresh, "Reset layout", false) {
             self.reset_layout();
-            ui.close();
         }
     }
 
-    /// The frameless window's title bar — Python's `_build_top_bar`:
-    /// `[icon] Moseng Backpack [Window▾] [Settings] [path] … [– □ ✕]`.
-    /// Dragging an empty area moves the window, double-click maximises.
+    /// The frameless window's title bar: wordmark, Window / Settings, the
+    /// library's sections as pill tabs in the middle, the Import action and
+    /// the window buttons. Dragging an empty area moves the window,
+    /// double-click maximises.
     fn title_bar(&mut self, ui: &mut Ui) {
         let pal = self.host.palette;
         let ctx = ui.ctx().clone();
@@ -620,8 +691,8 @@ impl BackpackApp {
         if drag.double_clicked() {
             ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
         }
-        ui.painter().hline(bar.x_range(), bar.bottom() - 0.5, Stroke::new(1.0, pal.border));
 
+        let (mut left_end, mut right_start) = (bar.left(), bar.right());
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
             if window_button(ui, &pal, WindowGlyph::Close, "Close").clicked() {
@@ -635,50 +706,74 @@ impl BackpackApp {
             if window_button(ui, &pal, WindowGlyph::Minimize, "Minimize").clicked() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
             }
+            ui.add_space(10.0);
+            if button(ui, &pal, Kind::Primary, Some(Icon::Plus), "Import")
+                .on_hover_text("Import files into the library — or drop them on the window")
+                .clicked()
+                && let Some(files) = rfd::FileDialog::new().set_title("Select files to import").pick_files()
+            {
+                self.host.emit(Event::ImportRequested(files));
+            }
+            right_start = ui.min_rect().left();
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
-                ui.add_space(8.0);
-                if let Some(icon) = &self.icon {
-                    ui.add(egui::Image::new((icon.id(), egui::vec2(16.0, 16.0))));
-                    ui.add_space(4.0);
-                }
-                ui.label(RichText::new("Moseng Backpack").font(theme::bold(12.0)).color(pal.text_mid));
                 ui.add_space(12.0);
-                let top_btn = |text: &str| {
-                    egui::Button::new(RichText::new(text).size(11.0).color(pal.text_low)).frame_when_inactive(false)
-                };
-                egui::containers::menu::MenuButton::from_button(top_btn("Window")).ui(ui, |ui| self.window_menu(ui));
-                if ui.add(top_btn("Settings")).clicked() {
+                if let Some(icon) = &self.icon {
+                    ui.add(egui::Image::new((icon.id(), egui::vec2(18.0, 18.0))));
+                    ui.add_space(7.0);
+                }
+                ui.label(RichText::new("Backpack").font(theme::serif(16.5)).color(pal.text));
+                ui.add_space(14.0);
+                let window = button(ui, &pal, Kind::Ghost, Some(Icon::Panel), "Window");
+                egui::Popup::menu(&window).show(|ui| self.window_menu(ui));
+                if button(ui, &pal, Kind::Ghost, Some(Icon::Sliders), "Settings").clicked() {
                     self.open_settings();
                 }
-                ui.add_space(4.0);
-                // The open folder's path; click copies it (brief green flash).
-                let exp = self.host.active_explorer.clone();
-                let path = self
-                    .host
-                    .pane(&exp)
-                    .and_then(|p| p.location.as_ref())
-                    .map(|l| l.node.disk_path.to_string_lossy().replace('\\', "/"))
-                    .unwrap_or_default();
-                let flashing = self.path_copied.is_some_and(|t| t.elapsed() < Duration::from_millis(800));
-                let color = if flashing { Color32::from_rgb(0xA0, 0xC8, 0xA0) } else { pal.slate };
-                let r = ui
-                    .add(
-                        egui::Label::new(RichText::new(&path).font(theme::mono(11.0)).color(color))
-                            .truncate()
-                            .sense(egui::Sense::click()),
-                    )
-                    .on_hover_text("Click to copy path");
-                if r.clicked() && !path.is_empty() {
-                    ctx.copy_text(path);
-                    self.path_copied = Some(Instant::now());
-                    ctx.request_repaint_after(Duration::from_millis(820));
-                }
+                left_end = ui.min_rect().right();
             });
         });
+        self.nav_pills(ui, bar, left_end, right_start);
     }
 
-    /// Resize from the frameless window's edges (Python's 6 px band).
+    /// The library's top-level sections (and the open project) as pill tabs,
+    /// centred in the title bar: one click takes the Explorer used last
+    /// there, and the pill follows wherever that Explorer is.
+    fn nav_pills(&mut self, ui: &mut Ui, bar: Rect, left_end: f32, right_start: f32) {
+        let pal = self.host.palette;
+        let mut items: Vec<(String, PathBuf)> = Vec::new();
+        if let Some(lib) = &self.host.library {
+            items.push(("All".into(), lib.disk_path.clone()));
+            items.extend(lib.children.iter().map(|c| (c.display_name.clone(), c.disk_path.clone())));
+        }
+        if let (Some(_), Some(root)) = (&self.host.project, &self.host.project_root) {
+            items.push(("Project".into(), root.clone()));
+        }
+        if items.len() < 2 {
+            return;
+        }
+        let segs: Vec<Seg> = items.iter().map(|(label, _)| Seg::Text(label)).collect();
+        let rect = Rect::from_center_size(bar.center(), egui::vec2(segmented_width(ui, &segs, false), 26.0));
+        if rect.left() < left_end + 16.0 || rect.right() > right_start - 16.0 {
+            return; // no room: the Library panel still has everything
+        }
+        let exp = self.host.active_explorer.clone();
+        let here = self.host.pane(&exp).and_then(|p| p.location.as_ref()).map(|l| l.node.disk_path.clone());
+        let selected = here.as_ref().and_then(|h| {
+            items
+                .iter()
+                .enumerate()
+                .filter(|(_, (_, p))| pyfs::strip_prefix_ci(h, p).is_some())
+                .max_by_key(|(_, (_, p))| p.components().count())
+                .map(|(i, _)| i)
+        });
+        let layout = egui::Layout::left_to_right(egui::Align::Center);
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(layout));
+        if let Some(i) = segmented(&mut child, &pal, "nav", &segs, selected, false) {
+            self.host.navigate(&exp, &items[i].1);
+        }
+    }
+
+    /// Resize from the frameless window's edges (a 6 px band).
     fn edge_resize(&self, ctx: &egui::Context) {
         if ctx.input(|i| i.viewport().maximized.unwrap_or(false)) {
             return;
@@ -711,58 +806,91 @@ impl BackpackApp {
         }
     }
 
-    /// QStatusBar: `$text_low` 10 px mono; the 3 px sync strip sits on top.
+    /// The status line: what the app is doing on the left, the open folder's
+    /// path (click copies it) on the right, and a thin progress line that
+    /// eases along while a job runs.
     fn status_bar(&mut self, ui: &mut Ui) {
         let pal = self.host.palette;
+        let ctx = ui.ctx().clone();
         let bar = ui.max_rect();
-        ui.painter().hline(bar.x_range(), bar.top() + 0.5, Stroke::new(1.0, pal.border));
-        let font = theme::mono(10.0);
+        let progress = self.host.job.as_ref().and_then(|j| j.progress.lock().ok().map(|p| p.clone()));
         ui.horizontal_centered(|ui| {
-            ui.add_space(12.0);
-            // Python's sync ticks: "JSON  12/300 — folder".
-            let progress = self.host.job.as_ref().and_then(|j| j.progress.lock().ok().map(|p| p.clone()));
-            match (self.host.current_notice(), progress) {
-                (Some(notice), _) => ui.label(RichText::new(notice).font(font.clone()).color(pal.primary_hover)),
-                (None, Some(p)) if p.total > 0 && !p.detail.is_empty() => ui.label(
-                    RichText::new(format!("{}  {}/{} — {}", p.phase, p.done, p.total, p.detail))
-                        .font(font.clone())
-                        .color(pal.text_low),
-                ),
-                _ => ui.label(RichText::new(&self.host.status).font(font.clone()).color(pal.text_low)),
+            ui.add_space(14.0);
+            let text = match &progress {
+                Some(p) if p.total > 0 && !p.detail.is_empty() => {
+                    format!("{}  {}/{} — {}", p.phase, p.done, p.total, p.detail)
+                }
+                _ => self.host.status.clone(),
             };
+            ui.add(egui::Label::new(RichText::new(text).size(11.5).color(pal.muted)).truncate());
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.add_space(12.0);
-                if let Some(job) = &self.host.job {
-                    let p = job.progress.lock().map(|p| p.clone()).unwrap_or_default();
-                    let text = if p.total > 0 {
-                        format!("{} {}  {}/{}", job.title, p.phase, p.done, p.total)
-                    } else {
-                        format!("{} {}", job.title, p.phase)
-                    };
-                    ui.label(RichText::new(text).font(font.clone()).color(pal.text_low));
-                } else {
-                    let pending = self.host.thumbs.pending();
-                    if pending > 0 {
-                        ui.label(
-                            RichText::new(format!("{pending} thumbnail(s) queued")).font(font).color(pal.text_low),
-                        );
-                    }
+                ui.add_space(14.0);
+                let exp = self.host.active_explorer.clone();
+                let path = self
+                    .host
+                    .pane(&exp)
+                    .and_then(|p| p.location.as_ref())
+                    .map(|l| l.node.disk_path.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_default();
+                let copied = self.path_copied.is_some_and(|t| t.elapsed() < Duration::from_millis(900));
+                let flash = fade(&ctx, egui::Id::new("path-copied"), copied);
+                let color = mix(pal.faint, pal.ok, flash);
+                let r = ui
+                    .add(
+                        egui::Label::new(RichText::new(&path).font(theme::mono(10.5)).color(color))
+                            .truncate()
+                            .sense(egui::Sense::click()),
+                    )
+                    .on_hover_text("Click to copy the path");
+                if r.clicked() && !path.is_empty() {
+                    ctx.copy_text(path);
+                    self.path_copied = Some(Instant::now());
+                    ctx.request_repaint_after(Duration::from_millis(920));
+                }
+                let note = match (&self.host.job, &progress) {
+                    (Some(job), Some(p)) if p.total > 0 => format!("{} {}  {}/{}", job.title, p.phase, p.done, p.total),
+                    (Some(job), Some(p)) => format!("{} {}", job.title, p.phase),
+                    _ => match self.host.thumbs.pending() {
+                        0 => String::new(),
+                        n => format!("{n} thumbnails queued"),
+                    },
+                };
+                if !note.is_empty() {
+                    ui.add_space(12.0);
+                    ui.label(RichText::new(note).size(11.5).color(pal.muted));
                 }
             });
         });
-        if let Some(job) = &self.host.job {
-            let p = job.progress.lock().map(|p| p.clone()).unwrap_or_default();
-            let mut frac = if p.total > 0 { p.done as f32 / p.total as f32 } else { 0.0 };
-            // Refresh: sidecars fill the first half of the strip, previews the second.
-            match p.phase.as_str() {
-                "JSON" => frac *= 0.5,
-                "Previews" => frac = 0.5 + frac * 0.5,
-                _ => {}
+
+        // Refresh fills the first half with sidecars, the second with previews.
+        let target = match &progress {
+            Some(p) if p.total > 0 => {
+                let f = p.done as f32 / p.total as f32;
+                match p.phase.as_str() {
+                    "JSON" => f * 0.5,
+                    "Previews" => 0.5 + f * 0.5,
+                    _ => f,
+                }
             }
-            let strip = egui::Rect::from_min_size(bar.min, egui::vec2(bar.width(), 3.0));
-            ui.painter().rect_filled(strip, 2.0, pal.surface_high);
-            let done = egui::Rect::from_min_size(strip.min, egui::vec2(strip.width() * frac, 3.0));
-            ui.painter().rect_filled(done, 2.0, pal.accent);
+            Some(_) => 0.0,
+            None => 1.0,
+        };
+        let running = self.host.job.is_some();
+        if running && !self.job_was_running {
+            self.progress = 0.0;
+        }
+        self.job_was_running = running;
+        let dt = ctx.input(|i| i.stable_dt).min(0.1);
+        self.progress += (target - self.progress) * (1.0 - (-dt * 10.0).exp());
+        let on = fade(&ctx, egui::Id::new("job-line"), running);
+        if on > 0.0 {
+            let line = Rect::from_min_size(bar.min, egui::vec2(bar.width(), 2.0));
+            let done = Rect::from_min_size(bar.min, egui::vec2(bar.width() * self.progress, 2.0));
+            ui.painter().rect_filled(line, 0.0, pal.divider.gamma_multiply(on));
+            ui.painter().rect_filled(done, 1.0, pal.text_2.gamma_multiply(on));
+            if (target - self.progress).abs() > 0.002 {
+                ctx.request_repaint();
+            }
         }
     }
 
@@ -775,16 +903,17 @@ impl BackpackApp {
             Outcome::Saved => {
                 let old_drive = self.host.settings.drive_letter.clone();
                 win.apply_to(&mut self.host.settings);
+                self.host.theme = win.theme();
                 self.settings_window = None;
                 if let Err(e) = self.host.settings.save() {
                     self.host.notify(format!("Saving settings failed: {e}"));
                 }
-                // Python's `_apply_settings`: logging, stylesheet, fonts, then
-                // reopen the library (new drive) or refresh it (same drive).
+                // Logging, fonts and colours, then reopen the library (new
+                // drive) or refresh it (same drive), as Python's `_apply_settings`.
                 let s = &self.host.settings;
                 logging::configure(s.debug_mode);
                 theme::install_fonts(ctx, &s.font_family, s.font_size);
-                self.host.palette = Palette::from_settings(s);
+                self.host.palette = Palette::new(self.host.theme, s);
                 self.host.palette.apply(ctx);
                 if self.host.settings.drive_letter != old_drive || self.host.root.is_none() {
                     self.host.init_library();
@@ -795,33 +924,98 @@ impl BackpackApp {
         }
     }
 
+    /// Files held over the window: the page dims and a dashed drop target
+    /// fades in.
     fn drop_overlay(&self, ctx: &egui::Context) {
-        let hovering = ctx.input(|i| !i.raw.hovered_files.is_empty());
-        if !hovering {
+        let count = ctx.input(|i| i.raw.hovered_files.len());
+        let t = fade(ctx, egui::Id::new("drop-overlay"), count > 0);
+        if t <= 0.0 {
             return;
         }
+        let pal = self.host.palette;
         let screen = ctx.content_rect();
-        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("drop-overlay")));
-        painter.rect_filled(screen, 0.0, Color32::from_black_alpha(150));
+        let mut painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("drop-overlay")));
+        painter.set_opacity(t);
+        painter.rect_filled(screen, 0.0, pal.bg.gamma_multiply(0.88));
+        let zone = screen.shrink(20.0 + (1.0 - t) * 10.0);
+        painter.rect_filled(zone, 16.0, pal.card.gamma_multiply(0.6));
+        painter.extend(egui::Shape::dashed_line(
+            &rounded_outline(zone, 16.0),
+            Stroke::new(1.5, pal.border_strong),
+            9.0,
+            7.0,
+        ));
+        let c = screen.center();
+        painter.circle(c - egui::vec2(0.0, 44.0), 26.0, pal.inset, Stroke::new(1.0, pal.border));
+        icons::paint(&painter, Icon::Download, c - egui::vec2(0.0, 44.0), 22.0, pal.text);
+        painter.text(c, egui::Align2::CENTER_CENTER, "Drop to import", theme::serif(24.0), pal.text);
+        let hint =
+            if count > 1 { format!("{count} items go to the Importer") } else { "It goes to the Importer".into() };
         painter.text(
-            screen.center(),
+            c + egui::vec2(0.0, 28.0),
             egui::Align2::CENTER_CENTER,
-            "Drop to import",
-            egui::FontId::proportional(28.0),
-            self.host.palette.accent,
+            hint,
+            egui::FontId::proportional(13.0),
+            pal.muted,
         );
     }
 
+    /// The latest notice as a toast in the corner: it rises in, stays a few
+    /// seconds and fades.
+    fn toast(&self, ctx: &egui::Context) {
+        let Some((msg, age, ttl)) = self.host.notice_age() else { return };
+        let pal = self.host.palette;
+        let enter = egui::emath::easing::cubic_out((age / theme::BASE).clamp(0.0, 1.0));
+        let exit = ((ttl - age) / 0.3).clamp(0.0, 1.0);
+        let screen = ctx.content_rect();
+        let mut painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("toast")));
+        let galley = painter.layout(msg.to_string(), egui::FontId::proportional(12.5), pal.text, 400.0);
+        let size = galley.size() + egui::vec2(36.0 + 16.0, 22.0);
+        let rect = Rect::from_min_size(
+            egui::pos2(
+                screen.right() - size.x - 16.0,
+                screen.bottom() - STATUS_H - size.y - 12.0 + (1.0 - enter) * 14.0,
+            ),
+            size,
+        );
+        painter.set_opacity(enter.min(exit));
+        let shadow = egui::Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(110) };
+        painter.add(shadow.as_shape(rect, 10));
+        painter.rect_filled(rect, 10.0, pal.raised);
+        painter.rect_stroke(rect, 10.0, Stroke::new(1.0, pal.border), egui::StrokeKind::Inside);
+        let failed = msg.to_lowercase().contains("fail") || msg.to_lowercase().contains("could not");
+        let (icon, tint) = if failed { (Icon::Alert, pal.danger) } else { (Icon::Check, pal.ok) };
+        icons::paint(&painter, icon, egui::pos2(rect.left() + 19.0, rect.top() + 11.0 + 8.0), 14.0, tint);
+        painter.galley(rect.min + egui::vec2(36.0, 11.0), galley, pal.text);
+        if age < theme::BASE || ttl - age < 0.3 {
+            ctx.request_repaint();
+        } else {
+            ctx.request_repaint_after(Duration::from_secs_f32(ttl - 0.3 - age));
+        }
+    }
+
+    /// The dock: every panel a card on the page, a gap between them.
     fn dock_area(&mut self, ui: &mut Ui) {
-        egui::CentralPanel::no_frame().show(ui, |ui| {
+        let pal = self.host.palette;
+        let gap = theme::GAP as i8;
+        let frame =
+            egui::Frame::NONE.fill(pal.bg).inner_margin(egui::Margin { left: gap, right: gap, top: 2, bottom: 4 });
+        egui::CentralPanel::default().frame(frame).show(ui, |ui| {
             self.dock_rect = ui.max_rect();
-            let style = self.host.palette.dock_style(ui.style());
+            let style = pal.dock_style(ui.style());
             let (mut closed, mut added) = (Vec::new(), Vec::new());
             self.tab_rects.clear();
+            let front: Vec<String> = self
+                .dock
+                .iter_leaves()
+                .filter_map(|(_, leaf)| leaf.tabs.get(leaf.active.0))
+                .map(|t| t.key().to_string())
+                .collect();
             let mut viewer = Viewer {
                 host: &mut self.host,
                 panels: &mut self.panels,
                 tab_rects: &mut self.tab_rects,
+                front: &front,
                 closed: &mut closed,
                 added: &mut added,
             };
@@ -832,6 +1026,7 @@ impl BackpackApp {
                 .show_add_buttons(true)
                 .show_add_popup(true)
                 .show_inside(ui, &mut viewer);
+            self.card_chrome(ui, &pal);
             for key in closed {
                 self.remove_panel(&key);
             }
@@ -843,6 +1038,56 @@ impl BackpackApp {
                 }
             }
         });
+    }
+
+    /// What egui_dock can't draw: each card's outline (a little brighter
+    /// for the focused one) with the hairline under its tabs, and a grip
+    /// that fades in on the gap being hovered or dragged.
+    fn card_chrome(&self, ui: &Ui, pal: &Palette) {
+        let ctx = ui.ctx();
+        let painter = ui.painter();
+        let focused = self.dock.focused_leaf();
+        for (path, leaf) in self.dock.iter_leaves() {
+            let r = leaf.rect;
+            if path.surface != SurfaceIndex::main() || !r.is_positive() {
+                continue;
+            }
+            let f = fade(ctx, egui::Id::new(("card-focus", path.node.0)), focused == Some(path));
+            let y = r.top() + theme::TAB_BAR - 0.5;
+            painter.hline((r.left() + 1.0)..=(r.right() - 1.0), y, Stroke::new(1.0, pal.divider));
+            let outline = Stroke::new(1.0, mix(pal.border, pal.border_strong, f));
+            painter.rect_stroke(r, theme::RADIUS, outline, egui::StrokeKind::Inside);
+        }
+        let (hover, origin, down) =
+            ctx.input(|i| (i.pointer.hover_pos(), i.pointer.press_origin(), i.pointer.primary_down()));
+        let half = theme::GAP / 2.0;
+        for (path, node) in self.dock.iter_all_nodes() {
+            if path.surface != SurfaceIndex::main() {
+                continue;
+            }
+            let (gap, grip) = match node {
+                egui_dock::Node::Horizontal(s) => {
+                    let x = s.rect.left() + s.rect.width() * s.fraction;
+                    (Rect::from_x_y_ranges((x - half)..=(x + half), s.rect.y_range()), egui::vec2(3.0, 44.0))
+                }
+                egui_dock::Node::Vertical(s) => {
+                    let y = s.rect.top() + s.rect.height() * s.fraction;
+                    (Rect::from_x_y_ranges(s.rect.x_range(), (y - half)..=(y + half)), egui::vec2(44.0, 3.0))
+                }
+                _ => continue,
+            };
+            let active =
+                if down { origin.is_some_and(|o| gap.contains(o)) } else { hover.is_some_and(|p| gap.contains(p)) };
+            let t = fade(ctx, egui::Id::new(("card-gap", path.node.0)), active);
+            if t > 0.0 {
+                let pill = Rect::from_center_size(gap.center(), grip);
+                painter.rect_filled(
+                    pill,
+                    1.5,
+                    mix(pal.muted, pal.text, if down { 1.0 } else { 0.0 }).gamma_multiply(t),
+                );
+            }
+        }
     }
 }
 
@@ -911,11 +1156,13 @@ impl eframe::App for BackpackApp {
             let pal = self.host.palette;
             self.edge_resize(&ctx);
             egui::Panel::top("title-bar")
-                .exact_size(34.0)
+                .exact_size(TITLE_H)
+                .show_separator_line(false)
                 .frame(egui::Frame::NONE.fill(pal.bg))
                 .show(ui, |ui| self.title_bar(ui));
             egui::Panel::bottom("status")
-                .exact_size(22.0)
+                .exact_size(STATUS_H)
+                .show_separator_line(false)
                 .frame(egui::Frame::NONE.fill(pal.bg))
                 .show(ui, |ui| self.status_bar(ui));
             self.dock_area(ui);
@@ -924,6 +1171,7 @@ impl eframe::App for BackpackApp {
             self.overlay.show(&ctx, &mut self.host, &self.tab_rects, self.dock_rect, &pal);
             self.quick_open.show(&ctx, &mut self.host);
             self.drop_overlay(&ctx);
+            self.toast(&ctx);
             self.settings_window(&ctx);
             if self.host.request_settings {
                 self.host.request_settings = false;
@@ -931,7 +1179,7 @@ impl eframe::App for BackpackApp {
             }
             self.dispatch();
         }
-        if let Some(s) = &self.splash {
+        if let Some(s) = &mut self.splash {
             s.show(&ctx, &self.host.palette);
             if s.is_done() {
                 self.splash = None;
@@ -946,6 +1194,7 @@ impl eframe::App for BackpackApp {
             let keys: Vec<&str> = self.panels.iter().map(|p| p.key.as_str()).collect();
             eframe::set_value(storage, PANELS_KEY, &keys);
             eframe::set_value(storage, WIRING_KEY, &self.host.edges());
+            eframe::set_value(storage, THEME_KEY, &self.host.theme);
             if let Some(card) = self.panels.iter().find(|p| p.key == PRIMARY).and_then(|p| p.ext.card_size()) {
                 self.host.settings.grid_card_size = card as i64;
             }

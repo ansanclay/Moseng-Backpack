@@ -1,14 +1,16 @@
 //! Library: the BACKPACK folder tree. Picking a folder opens it in every
 //! Explorer wired to this instance (its `address` output).
 
+use std::path::Path;
+
 use backpack_core::folder_model;
 use egui::{RichText, Ui};
 
-use crate::event::Event;
 use crate::extension::{Extension, Slot};
 use crate::host::{Host, Source};
+use crate::icons::Icon;
 use crate::util;
-use crate::widgets::{folder_tree, primary_button, section_title};
+use crate::widgets::{Kind, button, caption, empty_state, folder_tree, text_field};
 
 #[derive(Default)]
 pub struct Library {
@@ -32,28 +34,18 @@ impl Extension for Library {
 
     fn ui(&mut self, ui: &mut Ui, host: &mut Host, me: &str) {
         let pal = host.palette;
-        // Python's header row: "ASSETS" + "+ Import".
-        ui.horizontal(|ui| {
-            ui.add_space(8.0);
-            section_title(ui, &pal, "Assets");
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if primary_button(ui, &pal, "+ Import").on_hover_text("Import files into the library").clicked()
-                    && let Some(files) = rfd::FileDialog::new().set_title("Select files to import").pick_files()
-                {
-                    host.emit(Event::ImportRequested(files));
+        let Some(tree) = host.library.as_ref() else {
+            empty_state(ui, &pal, Icon::Archive, "No library yet", "Choose the drive that holds your BACKPACK folder.");
+            ui.vertical_centered(|ui| {
+                ui.add_space(10.0);
+                if button(ui, &pal, Kind::Outline, Some(Icon::Sliders), "Open Settings").clicked() {
+                    host.request_settings = true;
                 }
             });
-        });
-        ui.add_space(4.0);
-        let Some(tree) = host.library.as_ref() else {
-            ui.label(RichText::new("No library drive selected.").color(host.palette.weak));
-            if ui.button("Settings…").clicked() {
-                host.request_settings = true;
-            }
             return;
         };
-        let current = host.source_selection(me).map(|p| p.to_path_buf());
-        let action = folder_tree(ui, &pal, tree, current.as_deref(), true);
+        let current = host.source_selection(me).map(Path::to_path_buf);
+        let action = folder_tree(ui, &pal, tree, current.as_deref(), me, true);
         if let Some(path) = action.reveal {
             util::open_path(&path);
         }
@@ -66,18 +58,18 @@ impl Extension for Library {
         }
 
         if let Some((cat, name)) = &mut self.new_folder {
-            ui.separator();
-            ui.label(format!("New folder in {cat}:"));
-            let mut submit = false;
+            ui.add_space(8.0);
+            caption(ui, &pal, &format!("New folder in {cat}"));
+            ui.add_space(3.0);
+            let r = text_field(ui, name, "Folder name", f32::INFINITY);
+            let mut submit = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             let mut cancel = false;
             ui.horizontal(|ui| {
-                let r = ui.text_edit_singleline(name);
-                submit = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                submit |= ui.button("Create").clicked();
-                cancel = ui.button("Cancel").clicked();
+                submit |= button(ui, &pal, Kind::Outline, Some(Icon::Plus), "Create").clicked();
+                cancel = button(ui, &pal, Kind::Ghost, None, "Cancel").clicked();
             });
             if let Some(e) = &self.error {
-                ui.colored_label(host.palette.danger, e);
+                ui.label(RichText::new(e).color(pal.danger));
             }
             let name = name.trim().to_string();
             if submit && !name.is_empty() {

@@ -1,16 +1,16 @@
-//! The Settings window — the Python dialog's four tabs: General (drive,
-//! Quixel, keep panels), Project (active project, new-project template),
-//! Appearance (primary / secondary / background colours, font) and
-//! Advanced (Reset Metadata, debug logging).
+//! The Settings dialog — General (drive, Quixel, keep panels), Project
+//! (active project, new-project template), Appearance (theme, the three
+//! colours, font) and Advanced (Reset Metadata, debug logging).
 
 use backpack_core::meta;
 use backpack_core::settings::{AppSettings, DEFAULT_PROJECT_TEMPLATE};
-use egui::{Color32, Id, Modal, RichText, Ui};
+use egui::{Color32, Id, RichText, Stroke, Ui};
 
 use crate::host::Host;
+use crate::icons::Icon;
 use crate::platform::{self, DriveInfo};
-use crate::theme::{self, FONT_FAMILIES};
-use crate::widgets::primary_button;
+use crate::theme::{self, FONT_FAMILIES, Palette, ThemeMode};
+use crate::widgets::{Kind, Seg, button, caption, check_row, modal, modal_title, radio_row, segmented};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
@@ -20,23 +20,31 @@ enum Page {
     Advanced,
 }
 
+const PAGES: [(Page, &str); 4] = [
+    (Page::General, "General"),
+    (Page::Project, "Project"),
+    (Page::Appearance, "Appearance"),
+    (Page::Advanced, "Advanced"),
+];
+
 pub enum Outcome {
     Open,
     Cancelled,
     Saved,
-    /// "Reset Metadata" was confirmed (the window stays open).
+    /// "Reset Metadata" was confirmed (the dialog stays open).
     ResetMetadata,
 }
 
 pub struct SettingsWindow {
     page: Page,
     drive: String,
-    /// Probed once when the window opens (probing every frame would stall on
+    /// Probed once when the dialog opens (probing every frame would stall on
     /// disconnected network drives).
     drives: Vec<DriveInfo>,
     quixel: bool,
     keep_panels: bool,
     template: String,
+    theme: ThemeMode,
     primary: Color32,
     secondary: Color32,
     background: Color32,
@@ -51,18 +59,24 @@ fn color(hex: &str, fallback: Color32) -> Color32 {
     theme::parse_hex(hex).unwrap_or(fallback)
 }
 
-/// A titled box, the egui stand-in for a QGroupBox.
-fn group(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
-    ui.label(RichText::new(title).strong());
-    egui::Frame::group(ui.style()).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        add(ui);
-    });
-    ui.add_space(10.0);
+/// A titled card of related settings.
+fn group(ui: &mut Ui, pal: &Palette, title: &str, add: impl FnOnce(&mut Ui)) {
+    caption(ui, pal, title);
+    ui.add_space(4.0);
+    egui::Frame::new()
+        .fill(pal.card)
+        .stroke(Stroke::new(1.0, pal.border))
+        .corner_radius(8)
+        .inner_margin(egui::Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            add(ui);
+        });
+    ui.add_space(12.0);
 }
 
 impl SettingsWindow {
-    pub fn new(s: &AppSettings) -> Self {
+    pub fn new(s: &AppSettings, theme: ThemeMode) -> Self {
         Self {
             page: Page::General,
             drive: s.drive_letter.trim().trim_end_matches(':').to_string(),
@@ -70,6 +84,7 @@ impl SettingsWindow {
             quixel: s.quixel_enabled,
             keep_panels: s.keep_panels,
             template: s.project_template.join("\n"),
+            theme,
             primary: color(&s.accent_color, Color32::from_rgb(0xF2, 0xEE, 0xDC)),
             secondary: color(&s.secondary_color, Color32::WHITE),
             background: color(&s.bg_color, Color32::from_rgb(0x17, 0x1E, 0x1B)),
@@ -78,6 +93,11 @@ impl SettingsWindow {
             debug: s.debug_mode,
             confirm_reset: None,
         }
+    }
+
+    /// The theme chosen in the dialog (kept in the app's own state).
+    pub fn theme(&self) -> ThemeMode {
+        self.theme
     }
 
     /// Write the edited values into `s` (Python's `_save`).
@@ -95,152 +115,159 @@ impl SettingsWindow {
     }
 
     pub fn show(&mut self, ctx: &egui::Context, host: &Host) -> Outcome {
-        let mut outcome = Outcome::Open;
         let pal = host.palette;
-        // QDialog: $surface_low with the menu border.
-        let frame = egui::Frame::new()
-            .fill(pal.bg)
-            .stroke(egui::Stroke::new(1.0, pal.border_hover))
-            .corner_radius(8)
-            .inner_margin(16);
-        let modal = Modal::new(Id::new("settings")).frame(frame).show(ctx, |ui| {
-            ui.set_width(460.0);
-            ui.heading("Settings");
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                for (page, label) in [
-                    (Page::General, "General"),
-                    (Page::Project, "Project"),
-                    (Page::Appearance, "Appearance"),
-                    (Page::Advanced, "Advanced"),
-                ] {
-                    ui.selectable_value(&mut self.page, page, label);
-                }
+        let mut outcome = Outcome::Open;
+        let dialog = modal(ctx, &pal, Id::new("settings"), 480.0, |ui| {
+            modal_title(ui, &pal, "Settings");
+            let tabs: Vec<Seg> = PAGES.iter().map(|(_, label)| Seg::Text(label)).collect();
+            let current = PAGES.iter().position(|(p, _)| *p == self.page);
+            if let Some(i) = segmented(ui, &pal, "settings-tabs", &tabs, current, true) {
+                self.page = PAGES[i].0;
+            }
+            ui.add_space(12.0);
+            egui::ScrollArea::vertical().max_height(440.0).auto_shrink([false, true]).show(ui, |ui| match self.page {
+                Page::General => self.general(ui, &pal),
+                Page::Project => self.project(ui, &pal, host),
+                Page::Appearance => self.appearance(ui, &pal),
+                Page::Advanced => self.advanced(ui, &pal, host),
             });
-            ui.separator();
             ui.add_space(4.0);
-            egui::ScrollArea::vertical().max_height(420.0).auto_shrink([false, true]).show(ui, |ui| match self.page {
-                Page::General => self.general(ui),
-                Page::Project => self.project(ui, host),
-                Page::Appearance => self.appearance(ui),
-                Page::Advanced => self.advanced(ui, host),
-            });
-            ui.add_space(6.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if primary_button(ui, &pal, "Save").clicked() {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                if button(ui, &pal, Kind::Primary, None, "Save").clicked() {
                     outcome = Outcome::Saved;
                 }
-                if ui.button("Cancel").clicked() {
+                if button(ui, &pal, Kind::Ghost, None, "Cancel").clicked() {
                     outcome = Outcome::Cancelled;
                 }
             });
         });
         if let Some(total) = self.confirm_reset {
-            let confirm = Modal::new(Id::new("settings-reset")).show(ctx, |ui| {
-                ui.set_width(380.0);
-                ui.heading("Reset Metadata");
-                ui.add_space(6.0);
-                ui.label(format!(
-                    "이 작업은 BACKPACK 내 모든 메타데이터 JSON 파일 {total}개를 삭제합니다.\n\n\
-                     태그, 별점, 노트, 즐겨찾기가 모두 초기화됩니다.\n\n계속하시겠습니까?"
-                ));
-                ui.add_space(8.0);
+            let confirm = modal(ctx, &pal, Id::new("settings-reset"), 400.0, |ui| {
+                modal_title(ui, &pal, "Reset Metadata");
+                ui.label(
+                    RichText::new(format!(
+                        "이 작업은 BACKPACK 내 모든 메타데이터 JSON 파일 {total}개를 삭제합니다.\n\n\
+                         태그, 별점, 노트, 즐겨찾기가 모두 초기화됩니다.\n\n계속하시겠습니까?"
+                    ))
+                    .color(pal.text_2),
+                );
+                ui.add_space(14.0);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("Cancel").clicked() {
-                        self.confirm_reset = None;
-                    }
-                    if ui.button(RichText::new("Yes").color(host.palette.danger)).clicked() {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    if button(ui, &pal, Kind::Danger, Some(Icon::Trash), "Yes, reset").clicked() {
                         self.confirm_reset = None;
                         outcome = Outcome::ResetMetadata;
+                    }
+                    if button(ui, &pal, Kind::Ghost, None, "Cancel").clicked() {
+                        self.confirm_reset = None;
                     }
                 });
             });
             if confirm.should_close() {
                 self.confirm_reset = None;
             }
-        } else if modal.should_close() && matches!(outcome, Outcome::Open) {
+        } else if dialog.should_close() && matches!(outcome, Outcome::Open) {
             outcome = Outcome::Cancelled;
         }
         outcome
     }
 
-    fn general(&mut self, ui: &mut Ui) {
-        group(ui, "Storage Drive", |ui| {
-            ui.horizontal(|ui| {
-                ui.label("BACKPACK drive:");
-                let current = self
-                    .drives
-                    .iter()
-                    .find(|d| d.letter == self.drive)
-                    .map(DriveInfo::display_name)
-                    .unwrap_or_else(|| if self.drive.is_empty() { "—".into() } else { format!("{}:", self.drive) });
-                egui::ComboBox::from_id_salt("settings-drive")
-                    .selected_text(current)
-                    .width(ui.available_width())
-                    .show_ui(ui, |ui| {
-                        for d in &self.drives {
-                            ui.selectable_value(&mut self.drive, d.letter.clone(), d.display_name());
-                        }
-                    });
-            });
+    fn general(&mut self, ui: &mut Ui, pal: &Palette) {
+        group(ui, pal, "Storage drive", |ui| {
+            let current =
+                self.drives.iter().find(|d| d.letter == self.drive).map(DriveInfo::display_name).unwrap_or_else(|| {
+                    if self.drive.is_empty() { "Choose a drive…".into() } else { format!("{}:", self.drive) }
+                });
+            egui::ComboBox::from_id_salt("settings-drive").selected_text(current).width(ui.available_width()).show_ui(
+                ui,
+                |ui| {
+                    for d in &self.drives {
+                        ui.selectable_value(&mut self.drive, d.letter.clone(), d.display_name());
+                    }
+                },
+            );
+            ui.add_space(2.0);
+            ui.label(RichText::new("The library lives in DRIVE:\\BACKPACK.").size(11.5).color(pal.muted));
         });
-        group(ui, "Integrations", |ui| {
-            ui.checkbox(&mut self.quixel, "Enable Quixel / Megascans folder")
+        group(ui, pal, "Integrations", |ui| {
+            check_row(ui, pal, "quixel", "Enable Quixel / Megascans folder", &mut self.quixel)
                 .on_hover_text("Creates BACKPACK/Quixel/Downloaded/ on disk and shows it in the folder tree.");
         });
-        group(ui, "Layout", |ui| {
-            ui.checkbox(&mut self.keep_panels, "Keep panels after close").on_hover_text(
-                "Remember the panel arrangement and restore it next launch.\n\
+        group(ui, pal, "Layout", |ui| {
+            check_row(ui, pal, "keep", "Keep panels after close", &mut self.keep_panels).on_hover_text(
+                "Remember the panel arrangement and wiring, and restore them next launch.\n\
                  When off, the app opens with the default layout each time.",
             );
         });
     }
 
-    fn project(&mut self, ui: &mut Ui, host: &Host) {
-        let weak = host.palette.weak;
-        group(ui, "Active Project", |ui| {
+    fn project(&mut self, ui: &mut Ui, pal: &Palette, host: &Host) {
+        group(ui, pal, "Active project", |ui| {
             let root = &host.settings.project_root;
-            let text = if root.is_empty() { "(none — use Open / New in the Project panel)" } else { root };
-            ui.label(RichText::new(text).monospace().color(weak));
+            let text = if root.is_empty() { "None — use Open / New in the Projects panel" } else { root };
+            ui.label(RichText::new(text).font(theme::mono(11.5)).color(pal.text_2));
         });
-        group(ui, "New-Project Folder Template", |ui| {
+        group(ui, pal, "New-project folder template", |ui| {
             ui.label(
                 RichText::new(
                     "One folder per line. Use “/” to nest, e.g. 01_Assets/Textures.\n\
-                     These folders are created on disk when you make a New Project.",
+                     These folders are created on disk when you make a new project.",
                 )
-                .small()
-                .color(weak),
+                .size(11.5)
+                .color(pal.muted),
             );
+            ui.add_space(6.0);
             ui.add(
                 egui::TextEdit::multiline(&mut self.template)
                     .font(egui::TextStyle::Monospace)
                     .desired_rows(8)
-                    .desired_width(f32::INFINITY),
+                    .desired_width(f32::INFINITY)
+                    .margin(egui::Margin::symmetric(8, 6)),
             );
-            if ui.button("Reset to default").clicked() {
+            ui.add_space(6.0);
+            if button(ui, pal, Kind::Outline, None, "Reset to default").clicked() {
                 self.template = DEFAULT_PROJECT_TEMPLATE.join("\n");
             }
         });
     }
 
-    fn appearance(&mut self, ui: &mut Ui) {
-        group(ui, "Theme Colors", |ui| {
-            egui::Grid::new("settings-colors").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-                for (label, c) in [
-                    ("Primary:", &mut self.primary),
-                    ("Secondary:", &mut self.secondary),
-                    ("Background:", &mut self.background),
-                ] {
-                    ui.label(label);
-                    egui::color_picker::color_edit_button_srgba(ui, c, egui::color_picker::Alpha::Opaque);
-                    ui.end_row();
-                }
+    fn appearance(&mut self, ui: &mut Ui, pal: &Palette) {
+        group(ui, pal, "Theme", |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            if radio_row(ui, pal, "default", "Default", Some("warm grey"), self.theme == ThemeMode::Default).clicked() {
+                self.theme = ThemeMode::Default;
+            }
+            if radio_row(
+                ui,
+                pal,
+                "custom",
+                "Custom colours",
+                Some("shared with the Python app"),
+                self.theme == ThemeMode::Custom,
+            )
+            .clicked()
+            {
+                self.theme = ThemeMode::Custom;
+            }
+            ui.add_space(8.0);
+            ui.add_enabled_ui(self.theme == ThemeMode::Custom, |ui| {
+                egui::Grid::new("settings-colors").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
+                    for (label, c) in [
+                        ("Primary", &mut self.primary),
+                        ("Secondary", &mut self.secondary),
+                        ("Background", &mut self.background),
+                    ] {
+                        ui.label(RichText::new(label).color(pal.text_2));
+                        egui::color_picker::color_edit_button_srgba(ui, c, egui::color_picker::Alpha::Opaque);
+                        ui.end_row();
+                    }
+                });
             });
         });
-        group(ui, "Font", |ui| {
-            egui::Grid::new("settings-font").num_columns(2).spacing([12.0, 8.0]).show(ui, |ui| {
-                ui.label("Family:");
+        group(ui, pal, "Font", |ui| {
+            egui::Grid::new("settings-font").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
+                ui.label(RichText::new("Family").color(pal.text_2));
                 egui::ComboBox::from_id_salt("settings-font-family").selected_text(&self.font_family).show_ui(
                     ui,
                     |ui| {
@@ -250,28 +277,30 @@ impl SettingsWindow {
                     },
                 );
                 ui.end_row();
-                ui.label("Size:");
+                ui.label(RichText::new("Size").color(pal.text_2));
                 ui.add(egui::DragValue::new(&mut self.font_size).range(8..=16));
                 ui.end_row();
             });
         });
     }
 
-    fn advanced(&mut self, ui: &mut Ui, host: &Host) {
-        group(ui, "Data", |ui| {
-            ui.label("Delete all .json metadata (tags, ratings, notes, favorites).");
+    fn advanced(&mut self, ui: &mut Ui, pal: &Palette, host: &Host) {
+        group(ui, pal, "Data", |ui| {
+            ui.label(RichText::new("Delete all .json metadata — tags, ratings, notes, favorites.").color(pal.text_2));
+            ui.add_space(6.0);
             let can = host.root.is_some() && !host.job_running();
-            if ui
-                .add_enabled(can, egui::Button::new("Reset Metadata…"))
-                .on_hover_text("Delete all .json metadata files in BACKPACK/JSON/")
-                .clicked()
+            let r = ui
+                .add_enabled_ui(can, |ui| button(ui, pal, Kind::Outline, Some(Icon::Trash), "Reset Metadata…"))
+                .inner
+                .on_hover_text("Delete all .json metadata files in BACKPACK/JSON/");
+            if r.clicked()
                 && let Some(root) = &host.root
             {
                 self.confirm_reset = Some(meta::count_metadata_files(root));
             }
         });
-        group(ui, "Developer", |ui| {
-            ui.checkbox(&mut self.debug, "Debug mode")
+        group(ui, pal, "Developer", |ui| {
+            check_row(ui, pal, "debug", "Debug mode", &mut self.debug)
                 .on_hover_text("Enable verbose logging to console and ~/.moseng_backpack/debug.log");
         });
     }

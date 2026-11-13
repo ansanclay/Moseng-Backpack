@@ -1,27 +1,23 @@
-//! The panel-wiring overlay (Tab) — port of `backpack/ui/node_overlay.py`.
+//! The panel-wiring overlay (Tab).
 //!
-//! Every visible dock tab becomes a node drawn over the live layout (the
-//! panels keep running underneath): inputs on the tab's top edge — an
-//! Explorer has `address` at 30 % and `filter` at 70 % — and the output on
-//! its bottom edge. Left-drag from an output towards a compatible input to
-//! connect (the wire snaps to ports within 48 px); right-drag across wires to
-//! cut them, or right-click a wire. Tab / Esc closes.
+//! Every visible dock tab becomes a node — a labelled chip over its tab —
+//! drawn over the dimmed, still running layout: inputs on the chip's top
+//! edge (an Explorer has `address` at 30 % and `filter` at 70 %), the output
+//! on its bottom edge. Left-drag from an output towards a compatible input
+//! to connect (the wire snaps to ports within 48 px); right-drag across
+//! wires to cut them, or right-click a wire. Tab / Esc closes.
 
 use egui::emath::easing;
 use egui::epaint::CubicBezierShape;
-use egui::{Align2, Color32, CornerRadius, FontId, Id, Order, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind};
+use egui::{Color32, CornerRadius, FontId, Id, Order, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind};
 
 use crate::host::Host;
-use crate::theme::Palette;
+use crate::theme::{self, Palette};
 use crate::wiring::{self, Port};
 
-const PORT_R: f32 = 6.0;
+const PORT_R: f32 = 5.5;
 const HIT: f32 = 18.0;
 const MAGNET_R: f32 = 48.0;
-const WIRE_DRAG: Color32 = Color32::from_rgb(0xCD, 0xD0, 0xDF);
-const CUT: Color32 = Color32::from_rgb(0xFF, 0x5A, 0x5A);
-const PORT_EMPTY: Color32 = Color32::from_rgb(0x0B, 0x0D, 0x12);
-const HINT: Color32 = Color32::from_rgb(0x9A, 0x9D, 0xA8);
 
 #[derive(Default)]
 pub struct NodeOverlay {
@@ -58,6 +54,15 @@ fn in_ports(key: &str, r: Rect) -> Vec<(Port, Pos2)> {
 
 fn in_port(key: &str, r: Rect, port: Port) -> Option<Pos2> {
     in_ports(key, r).into_iter().find(|(p, _)| *p == port).map(|(_, pt)| pt)
+}
+
+/// "Inspector", "Explorer 2" …
+fn node_label(key: &str) -> String {
+    let title = crate::extension::kind_title(wiring::kind_of(key));
+    match wiring::instance_no(key) {
+        n if n > 1 => format!("{title} {n}"),
+        _ => title.to_string(),
+    }
 }
 
 fn manhattan(a: Pos2, b: Pos2) -> f32 {
@@ -217,14 +222,19 @@ impl NodeOverlay {
     /// Draw (and run) the overlay over `area`; `nodes` are the visible tabs'
     /// header rectangles by instance key.
     pub fn show(&mut self, ctx: &egui::Context, host: &mut Host, nodes: &[(String, Rect)], area: Rect, pal: &Palette) {
-        let t = ctx.animate_bool_with_time_and_easing(Id::new("node-overlay-t"), self.open, 0.18, easing::cubic_out);
+        let t =
+            ctx.animate_bool_with_time_and_easing(Id::new("node-overlay-t"), self.open, theme::BASE, easing::cubic_out);
         if t <= 0.0 {
             return;
         }
+        // A node is a chip a little larger than its tab; the ports sit on
+        // its top and bottom edges.
+        let nodes: Vec<(String, Rect)> = nodes.iter().map(|(k, r)| (k.clone(), r.expand(3.0))).collect();
+        let nodes = nodes.as_slice();
         let grow = ctx.animate_bool_with_time_and_easing(
             Id::new("node-overlay-grow"),
             self.hover_target.is_some(),
-            0.14,
+            theme::FAST,
             easing::back_out,
         );
         egui::Area::new(Id::new("node-overlay")).order(Order::Foreground).fixed_pos(area.min).show(ctx, |ui| {
@@ -232,10 +242,11 @@ impl NodeOverlay {
             if self.open {
                 self.interact(ctx, &resp, host, nodes);
             }
-            let painter = ui.painter_at(rect);
-            let fade = |c: Color32| c.gamma_multiply(t);
-            // Translucent dim over the live panels.
-            painter.rect_filled(rect, 0.0, pal.bg.gamma_multiply(150.0 / 255.0 * t));
+            // The whole window dims (wires may arc past the dock's edges);
+            // nodes and wires fade in over it.
+            let mut painter = ctx.layer_painter(ui.layer_id());
+            painter.rect_filled(ctx.content_rect(), 0.0, pal.bg.gamma_multiply(0.78 * t));
+            painter.set_opacity(t);
 
             let edges = host.edges();
             for (_, a, b) in Self::wires(host, nodes) {
@@ -243,7 +254,7 @@ impl NodeOverlay {
                     controls(a, b),
                     false,
                     Color32::TRANSPARENT,
-                    Stroke::new(2.6, fade(pal.accent)),
+                    Stroke::new(1.8, pal.text_2),
                 ));
             }
             if let Some((_, from)) = &self.wire_from {
@@ -252,38 +263,28 @@ impl NodeOverlay {
                     controls(*from, end),
                     false,
                     Color32::TRANSPARENT,
-                    Stroke::new(1.8, fade(WIRE_DRAG)),
+                    Stroke::new(1.5, pal.muted),
                 ));
                 if let Some((_, _, pt)) = &self.hover_target {
                     let g = grow.max(0.0);
-                    painter.circle_filled(
-                        *pt,
-                        PORT_R + 7.0 * g,
-                        pal.accent.gamma_multiply(80.0 / 255.0 * g.min(1.0) * t),
-                    );
-                    painter.circle(*pt, PORT_R + 3.0 * g, fade(pal.accent), Stroke::new(1.5, fade(pal.accent)));
+                    painter.circle_filled(*pt, PORT_R + 8.0 * g, pal.text.gamma_multiply(0.16 * g.min(1.0)));
+                    painter.circle(*pt, PORT_R + 2.0 * g, pal.text, Stroke::new(1.5, pal.text));
                 }
             }
             if self.cut.len() > 1 {
-                painter.add(egui::Shape::line(self.cut.clone(), Stroke::new(2.0, fade(CUT))));
+                painter.add(egui::Shape::line(self.cut.clone(), Stroke::new(2.0, pal.danger)));
             }
 
             let hover = resp.hover_pos();
             for (key, r) in nodes {
-                let ring = Rect::from_min_max(r.min - egui::vec2(3.0, 2.0), r.max + egui::vec2(3.0, 2.0));
-                painter.rect_stroke(
-                    ring,
-                    CornerRadius::same(6),
-                    Stroke::new(1.6, fade(pal.accent)),
-                    StrokeKind::Middle,
-                );
+                // The node: a chip over the tab, with the panel's name.
+                painter.rect_filled(*r, CornerRadius::same(9), pal.raised);
+                painter.rect_stroke(*r, CornerRadius::same(9), Stroke::new(1.0, pal.border_strong), StrokeKind::Inside);
+                painter.text(r.center(), egui::Align2::CENTER_CENTER, node_label(key), theme::medium(12.5), pal.text);
                 let port = |pt: Pos2, filled: bool| {
-                    painter.circle(
-                        pt,
-                        PORT_R,
-                        fade(if filled { pal.accent } else { PORT_EMPTY }),
-                        Stroke::new(1.5, fade(pal.accent)),
-                    );
+                    let near = hover.is_some_and(|h| manhattan(h, pt) < HIT);
+                    let fill = if filled { pal.text } else { pal.card };
+                    painter.circle(pt, PORT_R + if near { 1.0 } else { 0.0 }, fill, Stroke::new(1.5, pal.text_2));
                 };
                 if wiring::has_output(wiring::kind_of(key)) {
                     port(out_port(*r), edges.iter().any(|(s, _, _)| s == key));
@@ -291,23 +292,28 @@ impl NodeOverlay {
                 for (p, pt) in in_ports(key, *r) {
                     port(pt, edges.iter().any(|(_, d, q)| d == key && *q == p));
                     if hover.is_some_and(|h| manhattan(h, pt) < HIT) {
-                        painter.text(
-                            pt - egui::vec2(0.0, PORT_R + 3.0),
-                            Align2::CENTER_BOTTOM,
-                            p.label(),
-                            FontId::proportional(11.0),
-                            fade(pal.text),
+                        let label = painter.layout_no_wrap(p.label().to_string(), theme::medium(11.0), pal.text);
+                        let chip = Rect::from_center_size(
+                            pt - egui::vec2(0.0, PORT_R + 14.0),
+                            label.size() + egui::vec2(14.0, 8.0),
                         );
+                        painter.rect_filled(chip, 6.0, pal.raised);
+                        painter.rect_stroke(chip, 6.0, Stroke::new(1.0, pal.border), StrokeKind::Inside);
+                        painter.galley(chip.center() - label.size() / 2.0, label, pal.text);
                     }
                 }
             }
-            painter.text(
-                rect.center_top() + egui::vec2(0.0, 8.0),
-                Align2::CENTER_TOP,
-                "Tab / Esc to close    ·    left-drag a port to wire    ·    right-drag across wires to cut",
-                FontId::proportional(12.0),
-                fade(HINT),
+            // How it works, in a chip at the bottom (clear of the ports).
+            let hint = "Drag from a panel's lower port to another's upper port to wire them   ·   \
+                        right-drag across wires to cut   ·   Tab or Esc to close";
+            let galley = painter.layout_no_wrap(hint.to_string(), FontId::proportional(12.0), pal.text_2);
+            let chip = Rect::from_center_size(
+                rect.center_bottom() - egui::vec2(0.0, 30.0),
+                galley.size() + egui::vec2(28.0, 14.0),
             );
+            painter.rect_filled(chip, 8.0, pal.raised);
+            painter.rect_stroke(chip, 8.0, Stroke::new(1.0, pal.border), StrokeKind::Inside);
+            painter.galley(chip.center() - galley.size() / 2.0, galley, pal.text_2);
         });
     }
 }

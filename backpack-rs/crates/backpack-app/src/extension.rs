@@ -11,6 +11,7 @@ use crate::event::Event;
 use crate::explorer::Explorer;
 use crate::ext;
 use crate::host::Host;
+use crate::icons::Icon;
 
 /// Where a panel goes in the default layout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,7 +27,7 @@ pub enum Slot {
 }
 
 pub trait Extension {
-    /// Panel kind — the key of the first instance (layout persistence, View
+    /// Panel kind — the key of the first instance (layout persistence, Window
     /// menu) and the prefix of duplicates' keys.
     fn kind(&self) -> &'static str;
 
@@ -45,7 +46,7 @@ pub trait Extension {
     }
 }
 
-/// Every panel kind, in View-menu order.
+/// Every panel kind, in Window-menu order.
 pub const KINDS: &[&str] = &[
     "explorer",
     "library",
@@ -92,5 +93,22 @@ pub fn kind_title(kind: &str) -> &'static str {
         "collection" => "Collection",
         "synapse" => "Synapse",
         _ => "Panel",
+    }
+}
+
+/// Menu icon of a kind.
+pub fn kind_icon(kind: &str) -> Icon {
+    match kind {
+        "explorer" => Icon::Grid,
+        "library" => Icon::Archive,
+        "projects" => Icon::Folder,
+        "filter" => Icon::Sliders,
+        "inspector" => Icon::Info,
+        "importer" => Icon::Download,
+        "viewer3d" => Icon::Cube,
+        "houdini" => Icon::Send,
+        "collection" => Icon::Inbox,
+        "synapse" => Icon::Graph,
+        _ => Icon::Panel,
     }
 }

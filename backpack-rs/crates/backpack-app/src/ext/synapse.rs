@@ -20,6 +20,7 @@ use crate::extension::{Extension, Slot};
 use crate::host::Host;
 use crate::theme::parse_hex;
 use crate::util;
+use crate::widgets::{Kind, Seg, button, segmented};
 
 const K_REP: f32 = 5200.0;
 const K_ATTR: f32 = 0.02;
@@ -191,18 +192,17 @@ impl Synapse {
             .map(|(i, _, _)| i)
     }
 
-    fn legend(&self, painter: &egui::Painter, rect: Rect) {
+    fn legend(&self, painter: &egui::Painter, rect: Rect, text: Color32, folder: Color32) {
         let mut y = rect.min.y + 16.0;
         let x = rect.min.x + 16.0;
         let font = FontId::proportional(11.0);
-        let text = Color32::from_rgb(190, 194, 186);
         for cat in TYPE_ORDER.iter().filter(|c| self.graph.present.contains(**c as &str)) {
             painter.circle_filled(pos2(x, y), 5.0, hex(graph::type_color(cat)));
             painter.text(pos2(x + 12.0, y), Align2::LEFT_CENTER, graph::type_label(cat), font.clone(), text);
             y += 18.0;
         }
         if self.graph.folder_count > 0 {
-            painter.rect_filled(Rect::from_center_size(pos2(x, y), vec2(10.0, 10.0)), 2.0, hex(FOLDER_COLOR));
+            painter.rect_filled(Rect::from_center_size(pos2(x, y), vec2(10.0, 10.0)), 2.0, folder);
             painter.text(pos2(x + 12.0, y), Align2::LEFT_CENTER, "Folders", font, text);
         }
     }
@@ -210,14 +210,15 @@ impl Synapse {
     fn paint(&self, painter: &egui::Painter, rect: Rect, origin: Vec2, host: &Host) {
         let pal = host.palette;
         let to_screen = |p: Vec2| (origin + p * self.zoom).to_pos2();
-        let folder = hex(FOLDER_COLOR);
+        // Folders are structure, not data: they take the theme's neutral.
+        let folder = pal.muted;
         let hover_adj = self.hover.map(|h| &self.adj[h]);
 
         for &(a, b, structural) in &self.graph.edges {
             let active = self.hover.is_some_and(|h| h == a || h == b);
             let base = if structural { folder } else { self.bodies[a].color };
             let stroke = if active {
-                Stroke::new(1.8, with_alpha(pal.accent, 220))
+                Stroke::new(1.8, with_alpha(pal.text, 230))
             } else if self.hover.is_some() {
                 Stroke::new(1.0, with_alpha(base, 20))
             } else if structural {
@@ -229,7 +230,6 @@ impl Synapse {
         }
 
         let label_font = FontId::proportional(11.0);
-        let folder_edge = Color32::from_rgb(83, 90, 99);
         for (i, (node, body)) in self.graph.nodes.iter().zip(&self.bodies).enumerate() {
             let ps = to_screen(body.pos);
             let r = body.r * self.zoom;
@@ -239,11 +239,12 @@ impl Synapse {
             let hovered = self.hover == Some(i);
             let adjacent = hover_adj.is_some_and(|adj| adj.contains(&i));
             let dim = self.hover.is_some() && !hovered && !adjacent;
-            let fill = if dim { with_alpha(body.color, 70) } else { body.color };
+            let color = if node.kind == NodeKind::Folder { folder } else { body.color };
+            let fill = if dim { with_alpha(color, 70) } else { color };
             let stroke = if hovered {
-                Stroke::new(2.0, pal.accent)
+                Stroke::new(2.0, pal.text)
             } else if node.kind == NodeKind::Folder {
-                Stroke::new(1.0, folder_edge)
+                Stroke::new(1.0, pal.border_strong)
             } else {
                 Stroke::new(1.0, Color32::from_black_alpha(120))
             };
@@ -268,7 +269,7 @@ impl Synapse {
             }
         }
 
-        self.legend(painter, rect);
+        self.legend(painter, rect, pal.text_2, folder);
         if self.graph.total > self.graph.shown {
             let mut note = format!("Showing {} of {} items", self.graph.shown, self.graph.total);
             if !self.show_all {
@@ -278,8 +279,8 @@ impl Synapse {
                 pos2(rect.min.x + 10.0, rect.max.y - 10.0),
                 Align2::LEFT_BOTTOM,
                 note,
-                FontId::proportional(12.0),
-                Color32::from_rgb(150, 154, 146),
+                FontId::proportional(11.5),
+                pal.muted,
             );
         }
     }
@@ -326,46 +327,37 @@ impl Extension for Synapse {
                     util::plural(folders, "folder", "folders"),
                     util::plural(tags, "tag", "tags")
                 ))
-                .color(host.palette.weak),
+                .font(crate::theme::mono(11.0))
+                .color(host.palette.muted),
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                // Python's #synapseShowAll pill.
+                ui.spacing_mut().item_spacing.x = 4.0;
                 let pal = host.palette;
-                let on = self.show_all;
-                let text = RichText::new("Show all connections").font(crate::theme::bold(10.0)).color(if on {
-                    pal.primary_hover
-                } else {
-                    pal.text_mid
-                });
-                let pill = egui::Button::new(text)
-                    .fill(if on { pal.accent_bg } else { pal.surface_mid })
-                    .stroke(egui::Stroke::new(1.0, if on { pal.accent } else { pal.border }))
-                    .corner_radius(11);
-                if ui
-                    .add(pill)
-                    .on_hover_text("Graph every item in the folder (lift the most-connected display cap)")
-                    .clicked()
-                {
-                    self.show_all = !self.show_all;
-                    self.dirty = true;
-                }
-                if ui.button("Re-center").clicked() {
+                if button(ui, &pal, Kind::Ghost, None, "Re-center").clicked() {
                     self.zoom = 1.0;
                     self.pan = None;
                 }
+                let all = [Seg::Text("Most connected"), Seg::Text("All")];
+                if let Some(i) = segmented(ui, &pal, "show-all", &all, Some(usize::from(self.show_all)), true) {
+                    self.show_all = i == 1;
+                    self.dirty = true;
+                }
             });
         });
+        ui.add_space(2.0);
 
+        let pal = host.palette;
         let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 0.0, host.palette.bg);
+        painter.rect_filled(rect, 8.0, pal.inset);
+        painter.rect_stroke(rect, 8.0, Stroke::new(1.0, pal.border), StrokeKind::Inside);
         if self.graph.nodes.is_empty() {
             painter.text(
                 rect.center(),
                 Align2::CENTER_CENTER,
                 "Nothing to graph — open a folder in the Explorer.",
                 FontId::proportional(13.0),
-                Color32::from_rgb(150, 154, 146),
+                pal.muted,
             );
             return;
         }

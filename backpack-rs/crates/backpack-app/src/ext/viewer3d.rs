@@ -12,19 +12,21 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 
 use backpack_core::preview;
-use egui::{Color32, ColorImage, RichText, Sense, TextureHandle, TextureOptions, Ui, Vec2};
+use egui::{Color32, ColorImage, RichText, Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui, Vec2};
 use rayon::prelude::*;
 
 use crate::event::Event;
 use crate::extension::{Extension, Slot};
 use crate::host::{Host, Item};
+use crate::theme;
+use crate::widgets::{Kind, button};
 
 /// Textures are decoded at most this size (8K maps would cost seconds).
 const MAX_TEX: u32 = 1024;
 const MAX_RENDER: f32 = 900.0;
 const RADIUS: f32 = 0.55;
 const FOV_Y: f32 = 45.0;
-const BG: [u8; 3] = [18, 19, 24];
+const BG: [u8; 3] = [0x1B, 0x1B, 0x1A];
 
 type V3 = [f32; 3];
 
@@ -321,23 +323,27 @@ impl Extension for Viewer3D {
         ui.horizontal(|ui| {
             let name = wanted.as_ref().map(|p| backpack_core::pyfs::file_name(p)).unwrap_or_default();
             if wanted.is_none() {
-                ui.label(RichText::new("Select one material in the Explorer.").color(pal.weak));
+                ui.label(RichText::new("Select one material in the Explorer.").color(pal.muted));
             } else if self.loading.is_some() {
-                ui.label(RichText::new(format!("Loading {name}…")).color(pal.weak));
-                ui.spinner();
+                ui.label(RichText::new(format!("Loading {name}…")).color(pal.muted));
+                ui.add(egui::Spinner::new().size(13.0).color(pal.muted));
             } else {
                 let maps = if self.roles.is_empty() { "no maps".to_string() } else { self.roles.join(", ") };
-                ui.label(RichText::new(format!("{name}  ·  {maps}")).color(pal.weak));
+                ui.label(RichText::new(name).font(theme::mono(12.0)).color(pal.text_2));
+                ui.label(RichText::new(maps).size(11.5).color(pal.muted));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.small_button("Reset view").clicked() {
+                if button(ui, &pal, Kind::Ghost, None, "Reset view").clicked() {
                     self.cam = Camera::default();
                 }
             });
         });
+        ui.add_space(2.0);
 
         let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::drag());
-        ui.painter().rect_filled(rect, 4.0, Color32::from_rgb(BG[0], BG[1], BG[2]));
+        let well = Color32::from_rgb(BG[0], BG[1], BG[2]);
+        ui.painter().rect_filled(rect, 8.0, well);
+        ui.painter().rect_stroke(rect, 8.0, Stroke::new(1.0, pal.border), StrokeKind::Inside);
         if self.shown.is_none() || wanted.is_none() {
             return;
         }
@@ -367,12 +373,9 @@ impl Extension for Viewer3D {
             self.rendered = Some((self.cam, size));
         }
         if let Some(t) = &self.image {
-            ui.painter().image(
-                t.id(),
-                rect,
-                egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                Color32::WHITE,
-            );
+            let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+            ui.painter().add(egui::epaint::RectShape::filled(rect, 8.0, Color32::WHITE).with_texture(t.id(), uv));
+            ui.painter().rect_stroke(rect, 8.0, Stroke::new(1.0, pal.border), StrokeKind::Inside);
         }
         if self.roles.is_empty() {
             ui.painter().text(
@@ -380,7 +383,7 @@ impl Extension for Viewer3D {
                 egui::Align2::CENTER_BOTTOM,
                 "No albedo/normal map — showing a plain sphere",
                 egui::FontId::proportional(12.0),
-                pal.weak,
+                pal.muted,
             );
         }
     }

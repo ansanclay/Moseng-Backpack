@@ -44,10 +44,13 @@ enum Slot {
 struct Entry {
     slot: Slot,
     last_used: u64,
+    /// When the texture was uploaded (for the fade-in).
+    ready_at: f64,
 }
 
 pub enum Thumb {
-    Ready(egui::TextureId, egui::Vec2),
+    /// Texture, its size, and seconds since it became ready.
+    Ready(egui::TextureId, egui::Vec2, f32),
     Pending,
     Unavailable,
 }
@@ -60,6 +63,8 @@ pub struct ThumbCache {
     done_rx: Receiver<(Key, Option<ColorImage>)>,
     ready: VecDeque<(Key, Option<ColorImage>)>,
     frame: u64,
+    /// The frame's time (egui's clock).
+    now: f64,
     /// `BACKPACK/ASSETS` — previews are generated on view only below it.
     library_assets: Option<PathBuf>,
 }
@@ -127,7 +132,15 @@ impl ThumbCache {
                 })
                 .expect("spawn thumbnail worker");
         }
-        Self { entries: HashMap::new(), queue, done_rx, ready: VecDeque::new(), frame: 0, library_assets: None }
+        Self {
+            entries: HashMap::new(),
+            queue,
+            done_rx,
+            ready: VecDeque::new(),
+            frame: 0,
+            now: 0.0,
+            library_assets: None,
+        }
     }
 
     pub fn set_library_root(&mut self, root: Option<&Path>) {
@@ -137,12 +150,14 @@ impl ThumbCache {
     /// Upload finished decodes and evict stale textures. Call once per frame.
     pub fn begin_frame(&mut self, ctx: &Context) {
         self.frame += 1;
+        self.now = ctx.input(|i| i.time);
         while let Ok(done) = self.done_rx.try_recv() {
             self.ready.push_back(done);
         }
         for _ in 0..UPLOADS_PER_FRAME {
             let Some((key, img)) = self.ready.pop_front() else { break };
             let Some(entry) = self.entries.get_mut(&key) else { continue }; // cleared meanwhile
+            entry.ready_at = self.now;
             entry.slot = match img {
                 Some(img) => Slot::Ready(ctx.load_texture(key.path.to_string_lossy(), img, TextureOptions::LINEAR)),
                 None => Slot::Failed,
@@ -176,13 +191,13 @@ impl ThumbCache {
         if let Some(e) = self.entries.get_mut(&key) {
             e.last_used = frame;
             return match &e.slot {
-                Slot::Ready(t) => Thumb::Ready(t.id(), t.size_vec2()),
+                Slot::Ready(t) => Thumb::Ready(t.id(), t.size_vec2(), (self.now - e.ready_at) as f32),
                 Slot::Pending => Thumb::Pending,
                 Slot::Failed => Thumb::Unavailable,
             };
         }
         let allow_generate = self.library_assets.as_deref().is_some_and(|a| pyfs::strip_prefix_ci(source, a).is_some());
-        self.entries.insert(key.clone(), Entry { slot: Slot::Pending, last_used: frame });
+        self.entries.insert(key.clone(), Entry { slot: Slot::Pending, last_used: frame, ready_at: 0.0 });
         let (lock, cv) = &*self.queue;
         let mut q = lock.lock().unwrap_or_else(|e| e.into_inner());
         q.push(Job { key, cache: cache.map(Path::to_path_buf), allow_generate });

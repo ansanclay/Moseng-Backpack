@@ -1,11 +1,10 @@
 //! Collection: a tray for gathering assets from any folder.
 //!
-//! Like the Python panel it is session-scoped (not persisted) and has no
-//! file operations — removing only ever affects the tray, never the disk.
-//! The tray lives in the host, so every Collection panel shows the same
-//! items; each keeps its own selection. "Add Selection" takes the selection
-//! of the Explorers wired into it (`collect` port), else the most recent
-//! selection anywhere.
+//! It is session-scoped (not persisted) and has no file operations —
+//! removing only ever affects the tray, never the disk. The tray lives in
+//! the host, so every Collection panel shows the same items; each keeps its
+//! own selection. "Add selection" takes the selection of the Explorers wired
+//! into it (`collect` port), else the most recent selection anywhere.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -14,8 +13,10 @@ use egui::{RichText, Ui, vec2};
 
 use crate::extension::{Extension, Slot};
 use crate::host::{Host, Owned};
+use crate::icons::Icon;
+use crate::theme;
 use crate::util;
-use crate::widgets::thumb_card;
+use crate::widgets::{Kind, button, empty_state, thumb_card};
 
 fn title_of(item: &Owned) -> &str {
     match item {
@@ -62,49 +63,51 @@ impl Extension for Collection {
         self.selected.retain(|p| host.tray.iter().any(|c| c.path() == p));
         ui.horizontal(|ui| {
             let n = host.tray.len();
-            ui.label(if n == 0 { "Empty".to_string() } else { util::plural(n, "item", "items") });
+            let text = if n == 0 { "Empty".to_string() } else { util::plural(n, "item", "items") };
+            ui.label(RichText::new(text).font(theme::mono(11.0)).color(pal.muted));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui.add_enabled(n > 0, egui::Button::new("Clear")).clicked() {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let clear = ui.add_enabled_ui(n > 0, |ui| button(ui, &pal, Kind::Ghost, None, "Clear")).inner;
+                if clear.clicked() {
                     host.tray.clear();
                     self.selected.clear();
                 }
-                if ui
-                    .add_enabled(!self.selected.is_empty(), egui::Button::new("Remove"))
-                    .on_hover_text("Remove the items selected in the collection")
-                    .clicked()
-                {
+                let remove = ui
+                    .add_enabled_ui(!self.selected.is_empty(), |ui| button(ui, &pal, Kind::Ghost, None, "Remove"))
+                    .inner
+                    .on_hover_text("Take the selected items out of the collection (files are not touched)");
+                if remove.clicked() {
                     host.tray.retain(|c| !self.selected.contains(c.path()));
                     self.selected.clear();
                 }
-                if ui
-                    .add_enabled(host.can_collect_for(me), egui::Button::new("Add Selection"))
-                    .on_hover_text("Add the items selected in the Explorer")
-                    .clicked()
-                {
+                let add = ui
+                    .add_enabled_ui(host.can_collect_for(me), |ui| {
+                        button(ui, &pal, Kind::Outline, Some(Icon::Plus), "Add selection")
+                    })
+                    .inner
+                    .on_hover_text("Add the items selected in the Explorer");
+                if add.clicked() {
                     host.collect_for(me);
                 }
             });
         });
-        ui.separator();
+        ui.add_space(4.0);
 
         if host.tray.is_empty() {
-            ui.centered_and_justified(|ui| {
-                ui.label(
-                    RichText::new(
-                        "Your collection is empty.\n\nSelect assets in the Explorer, then click “Add Selection”\n\
-                         (or right-click → Add to Collection).",
-                    )
-                    .color(pal.weak),
-                );
-            });
+            empty_state(
+                ui,
+                &pal,
+                Icon::Inbox,
+                "Your collection is empty",
+                "Select assets in an Explorer, then “Add selection” — or right-click an item → Add to Collection.",
+            );
             return;
         }
 
-        let gap = 8.0;
-        let card = vec2(120.0, 120.0 + 34.0);
-        let cols = ((ui.available_width() + gap) / (card.x + gap)).floor().max(1.0) as usize;
+        let card = vec2(132.0, 164.0);
+        let cols = (ui.available_width() / card.x).floor().max(1.0) as usize;
         let rows = host.tray.len().div_ceil(cols);
-        ui.spacing_mut().item_spacing = vec2(gap, gap);
+        ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
         let mods = ui.input(|i| i.modifiers);
         let mut clicked: Option<PathBuf> = None;
         let mut opened: Option<PathBuf> = None;
