@@ -19,6 +19,7 @@ use backpack_core::folder_model::{self, FolderNode, ScanMode};
 use backpack_core::import::{self, ImportKind, ImportPlan, ImportReport};
 use backpack_core::meta::{self, AssetMeta, MaterialMeta};
 use backpack_core::scanner::{self, ScanResult, ScannedAsset, ScannedMaterial};
+use backpack_core::seqname;
 use backpack_core::settings::AppSettings;
 use backpack_core::tags::{self, TagRegistry};
 use backpack_core::{preview, pyfs, root};
@@ -188,6 +189,8 @@ enum JobOutcome {
         orphans: usize,
     },
     Import(Result<ImportReport, String>),
+    /// Sequence Namer: how many files and folders were renamed.
+    Rename(Result<usize, String>),
     Downscale {
         target: String,
         report: DownscaleReport,
@@ -1187,6 +1190,12 @@ impl Host {
             JobOutcome::Import(Err(e)) => {
                 self.status = format!("Import failed: {e}");
             }
+            JobOutcome::Rename(result) => {
+                self.status = match result {
+                    Ok(n) => format!("Renamed {}", crate::util::plural(n, "item", "items")),
+                    Err(e) => format!("Rename failed: {e}"),
+                };
+            }
             JobOutcome::Downscale { target, report } => {
                 self.status = match (report.created.len(), report.errors.len()) {
                     (0, 0) => format!("{target} textures already exist or the sources are too small"),
@@ -1218,6 +1227,20 @@ impl Host {
         let msg = self.status.clone();
         self.notify(msg);
         self.full_refresh();
+    }
+
+    /// Sequence Namer → Rename: carry out a plan that has no problems.
+    pub fn start_rename(&mut self, plan: seqname::Plan) {
+        if self.job_running() || !plan.can_apply() {
+            return;
+        }
+        self.spawn_job("Renaming", move |progress| {
+            JobOutcome::Rename(seqname::apply(&plan, &mut |done, total| {
+                if let Ok(mut p) = progress.lock() {
+                    (p.done, p.total) = (done, total);
+                }
+            }))
+        });
     }
 
     /// "Copy as half resolution": write `target` copies of a material's maps.

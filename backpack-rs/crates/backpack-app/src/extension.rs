@@ -58,6 +58,7 @@ pub const KINDS: &[&str] = &[
     "houdini",
     "collection",
     "synapse",
+    "seqnamer",
 ];
 
 /// A new instance of `kind`.
@@ -73,6 +74,7 @@ pub fn create(kind: &str, host: &Host) -> Option<Box<dyn Extension>> {
         "houdini" => Box::new(ext::houdini::Houdini::default()),
         "collection" => Box::new(ext::collection::Collection::default()),
         "synapse" => Box::new(ext::synapse::Synapse::default()),
+        "seqnamer" => Box::new(ext::seqnamer::SeqNamer::default()),
         _ => return None,
     };
     debug_assert_eq!(ext.kind(), kind, "registry entry and extension disagree");
@@ -92,6 +94,7 @@ pub fn kind_title(kind: &str) -> &'static str {
         "houdini" => "Houdini",
         "collection" => "Collection",
         "synapse" => "Synapse",
+        "seqnamer" => "Sequence Namer",
         _ => "Panel",
     }
 }
@@ -109,6 +112,7 @@ pub fn kind_icon(kind: &str) -> Icon {
         "houdini" => Icon::Send,
         "collection" => Icon::Inbox,
         "synapse" => Icon::Graph,
+        "seqnamer" => Icon::Layers,
         _ => Icon::Panel,
     }
 }

@@ -537,7 +537,12 @@ impl BackpackApp {
         for key in orphans {
             self.remove_panel(&key);
         }
-        if let Some(edges) = storage.and_then(|s| eframe::get_value::<Vec<Edge>>(s, WIRING_KEY)) {
+        if let Some(mut edges) = storage.and_then(|s| eframe::get_value::<Vec<Edge>>(s, WIRING_KEY)) {
+            // A kind added since the wiring was saved keeps its default wires.
+            if let Some(known) = storage.and_then(|s| eframe::get_value::<Vec<String>>(s, KNOWN_KEY)) {
+                let is_new = |key: &String| !known.iter().any(|k| k == wiring::kind_of(key));
+                edges.extend(self.host.edges().into_iter().filter(|(s, d, _)| is_new(s) || is_new(d)));
+            }
             self.host.set_edges(edges);
         }
     }

@@ -8,7 +8,8 @@
 //! * Library / Projects  → Explorer `address` (which folder it shows)
 //! * Filter              → Explorer `filter`  (tag / resolution filter)
 //! * Explorer → Inspector, 3D View, Houdini `select`, Synapse `items`,
-//!   Collection `collect`, Importer `target` (default destination)
+//!   Collection `collect`, Importer and Sequence Namer `target` (the
+//!   folder they offer)
 
 use serde::{Deserialize, Serialize};
 
@@ -49,6 +50,7 @@ pub const LINKS: &[(&str, &str, Port)] = &[
     ("explorer", "synapse", Port::Items),
     ("explorer", "collection", Port::Collect),
     ("explorer", "importer", Port::Target),
+    ("explorer", "seqnamer", Port::Target),
 ];
 
 /// `"explorer#2"` → `"explorer"`.

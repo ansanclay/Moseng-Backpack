@@ -82,6 +82,7 @@ instances (`wiring.rs`):
 | Explorer | Synapse | `items` | what the graph shows |
 | Explorer | Collection | `collect` | what *Add Selection* takes |
 | Explorer | Importer | `target` | the default destination |
+| Explorer | Sequence Namer | `target` | the folder *Explorer's folder* takes |
 
 The first instances are wired together, so one of each works out of the box;
 duplicates start unwired and independent. Press **Tab** (or Window → Panel
@@ -140,6 +141,14 @@ Built-in extensions:
   it in the Explorer. "Show all connections" lifts the 140-item cap to 300.
 * **Collection** — a session tray: right-click → *Add to Collection* (or
   *Add Selection*) gathers items from any folder; never touches the disk.
+* **Sequence Namer** — batch-renames PNG / EXR frame sequences (a few
+  frames to thousands) and the folders they are in. Choose a folder (or take
+  the Explorer's); its sequences are listed, the parts of their names become
+  chips, and clicking a chip strikes that part out of every name —
+  `261109_Sequence_in_fin_00123` → `Sequence_in_00123` — with a *Find →
+  Replace* for anything else. Frame numbers and extensions are never
+  touched. The preview shows every change first; a name that is already
+  taken blocks the rename, and a rename that fails half-way is undone.
 * **Houdini** — sends the selected material (full RS material network) or
   texture (node in the active RS Material Builder) to *Backpack for Houdini*
   on TCP 29700; connection status is polled every 3 s.
@@ -327,6 +336,11 @@ and the incremental refresh 1.7×.
     it. Not in Python: the section pills and Import button in the title bar,
     toasts, the table view's columns, a new folder's items always starting
     from the top.
+24. **Sequence Namer** has no Python counterpart (`backpack-core/seqname.rs`).
+    It renames files only: sidecars and previews of renamed library items
+    are not carried over (Refresh creates new ones and removes the orphans),
+    so tags and notes on such items are lost — it is meant for render
+    output, not for tagged library assets.
 
 Kept for parity on purpose: the scanner's folder heuristics, including a quirk
 where a container is mistaken for a material when a child folder name happens
@@ -355,6 +369,10 @@ Moseng Backpack을 Rust로 다시 만든 버전입니다. **Explorer가 호스�
   필드 단위로 동일, Refresh 결과 사이드카가 바이트 단위로 동일, Synapse 그래프가 노드·엣지 단위로 동일,
   Houdini 전송 페이로드가 동일, 해상도 다운스케일 결과(파일·픽셀 크기)가 동일, 태그 대표 이미지 기록이 동일.
 * Ctrl+K로 폴더 바로가기(Quick-Open), 3D View 패널에서 머티리얼을 구체로 확인할 수 있습니다.
+* **Sequence Namer**: PNG·EXR 시퀀스(몇 장~수천 장)와 그 폴더의 이름을 한 번에 바꿉니다. 폴더를 고르면
+  이름 조각이 칩으로 나오고, 칩을 눌러 지우면 모든 프레임에서 그 부분이 빠집니다
+  (`261109_Sequence_in_fin_00123` → `Sequence_in_00123`). 찾기 → 바꾸기도 됩니다. 프레임 번호와 확장자는
+  건드리지 않고, 미리보기로 확인한 뒤 실행하며, 이름이 겹치면 실행되지 않고 중간에 실패하면 되돌립니다.
 * 모든 패널은 여러 개 열 수 있습니다(탭 바의 **+** 또는 Window → New panel). **Tab** 키를 누르면 패널이
   이름표가 붙은 노드로 표시되고, 출력 포트(노드 아래)에서 입력 포트(노드 위)로 드래그해 연결하거나 오른쪽
   드래그로 끊어 어떤 Library/Filter가 어떤 Explorer를, 어떤 Explorer가 어떤 Inspector·Synapse 등을
