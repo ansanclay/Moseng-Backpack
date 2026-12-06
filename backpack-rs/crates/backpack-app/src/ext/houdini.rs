@@ -1,99 +1,282 @@
-//! Houdini: send the selected material (full RS material network in /mat)
-//! or texture (a node in the active RS Material Builder) to a running
-//! "Backpack for Houdini" session over TCP 29700.
+//! Houdini: the bridge to a running "Backpack for Houdini" (TCP 29700).
 //!
-//! The connection probe runs every 3 s on its own thread and sending runs on
-//! a worker, so the UI never blocks on the socket (the Python panel sent on
-//! the UI thread with a 4 s timeout).
+//! * **Scene** — what Houdini has open and, when it is a scene of the open
+//!   project, which shot and version; *Save next version…* has Houdini save
+//!   it as the next version (with a comment, recorded like any version).
+//!   An unsaved or outside scene can be saved into a shot as its first
+//!   version.
+//! * **Send** — the material (full RS network) or texture selected in the
+//!   wired Explorer, into `/mat` or a Solaris Material Library in `/stage`.
+//!
+//! Connection, requests and follow-ups live in `host.hou` (shared with the
+//! Project Browser); nothing here waits on the socket.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::path::{Path, PathBuf};
 
-use backpack_core::houdini;
-use egui::{RichText, Ui};
-use serde_json::Value;
+use backpack_core::houdini::{self, Context};
+use backpack_core::pipeline::{EntityKind, SceneGroup, VersionInfo, scenes};
+use backpack_core::pyfs;
+use egui::{Id, RichText, Ui};
 
 use crate::extension::{Extension, Slot};
 use crate::host::{Host, Item};
+use crate::hou::After;
 use crate::icons::Icon;
 use crate::theme;
 use crate::util;
-use crate::widgets::{Kind, Tone, badge, button};
+use crate::widgets::{Kind, Seg, Tone, badge, button, caption, divider, modal, modal_title, segmented, text_field};
 
 const OFFLINE_HELP: &str = "Backpack for Houdini is not running.\n\
                             In Houdini, open the Backpack shelf and press Start Backpack.";
 
-#[derive(Clone, Copy, PartialEq)]
-enum SendKind {
-    Material,
-    Image,
-}
-
-struct Sending {
-    kind: SendKind,
-    handle: JoinHandle<Result<Value, String>>,
+/// Saving the open scene as a version: where to, and its comment.
+struct SaveDialog {
+    path: PathBuf,
+    title: String,
+    comment: String,
+    from: String,
 }
 
 #[derive(Default)]
 pub struct Houdini {
-    online: Arc<AtomicBool>,
-    poller: bool,
-    sending: Option<Sending>,
-    /// (message, success, shown at)
-    result: Option<(String, bool, Instant)>,
+    save: Option<SaveDialog>,
+    /// The shot an unsaved / outside scene is saved into.
+    shot: Option<String>,
+}
+
+/// The scene group (and version label) of the open Houdini scene, if it is
+/// one of the project's.
+fn scene_of<'a>(host: &'a Host, hip: &str) -> Option<(&'a SceneGroup, String)> {
+    let scan = host.pipe.scan.as_ref()?;
+    let hip = Path::new(hip);
+    scan.scenes.iter().find_map(|g| {
+        g.versions.iter().find(|v| v.files.iter().any(|f| pyfs::same_path(f, hip))).map(|v| (g, v.label.clone()))
+    })
+}
+
+/// `next` with the open scene's extension (Houdini Indie saves .hiplc).
+fn with_ext_of(next: &Path, hip: &str) -> PathBuf {
+    let ext = pyfs::ext_lower(Path::new(hip));
+    let name = pyfs::file_name(next);
+    let stem = pyfs::stem_of(&name);
+    if ext.is_empty() { next.to_path_buf() } else { next.with_file_name(format!("{stem}{ext}")) }
 }
 
 impl Houdini {
-    fn start_poller(&mut self, ctx: &egui::Context) {
-        self.poller = true;
-        let online = self.online.clone();
-        let ctx = ctx.clone();
-        let _ = std::thread::Builder::new().name("houdini-probe".into()).spawn(move || {
-            loop {
-                let now = houdini::is_available();
-                if online.swap(now, Ordering::Relaxed) != now {
-                    ctx.request_repaint();
-                }
-                std::thread::sleep(Duration::from_secs(3));
-            }
-        });
-    }
-
-    fn finish_send(&mut self) {
-        let Some(s) = self.sending.take_if(|s| s.handle.is_finished()) else { return };
-        let msg = match s.handle.join() {
-            Ok(Ok(resp)) => {
-                let text = match s.kind {
-                    SendKind::Material => {
-                        let node = resp.get("node").and_then(Value::as_str).unwrap_or("");
-                        if node.is_empty() { "Building".to_string() } else { format!("Building · {node}") }
-                    }
-                    SendKind::Image => match resp.get("message").and_then(Value::as_str) {
-                        Some(m) if !m.is_empty() => m.to_string(),
-                        _ => "Added to Builder".to_string(),
-                    },
-                };
-                (text, true)
-            }
-            Ok(Err(_)) | Err(_) => {
-                self.online.store(false, Ordering::Relaxed);
-                (OFFLINE_HELP.to_string(), false)
-            }
+    fn scene_section(&mut self, ui: &mut Ui, host: &mut Host) {
+        let pal = host.palette;
+        let Some(session) = host.hou.session().filter(|s| s.protocol >= 2) else {
+            ui.label(
+                RichText::new("Update Backpack for Houdini to save scene versions from here (protocol 2).")
+                    .size(11.5)
+                    .color(pal.muted),
+            );
+            return;
         };
-        self.result = Some((msg.0, msg.1, Instant::now()));
+        caption(ui, &pal, "Open in Houdini");
+        ui.add_space(2.0);
+        let name = if session.has_file() { pyfs::file_name(Path::new(&session.hip)) } else { "untitled.hip".into() };
+        ui.horizontal(|ui| {
+            ui.add(egui::Label::new(RichText::new(&name).font(theme::mono(12.5)).color(pal.text)).truncate());
+            if session.unsaved {
+                badge(ui, &pal, None, "unsaved", Tone::Warn);
+            }
+        });
+        let Some(project) = host.pipe.project.clone() else {
+            ui.label(RichText::new("Open a project to save versions into it.").size(11.5).color(pal.muted));
+            return;
+        };
+        match scene_of(host, &session.hip) {
+            Some((g, label)) => {
+                let what = format!(
+                    "{} · {}{}",
+                    g.entity,
+                    g.title(),
+                    if label.is_empty() { String::new() } else { format!(" · {label}") }
+                );
+                ui.label(RichText::new(what).size(11.5).color(pal.muted));
+                let latest = g.latest().label.clone();
+                if label != latest {
+                    ui.label(RichText::new(format!("Not the latest — that is {latest}")).size(11.5).color(pal.warn));
+                }
+                ui.add_space(6.0);
+                let next = with_ext_of(&g.next_version_path(), &session.hip);
+                let text = format!("Save as {}…", scenes::version_label_of(&next));
+                let r = ui
+                    .add_enabled_ui(!host.hou.busy(), |ui| button(ui, &pal, Kind::Primary, Some(Icon::Plus), &text))
+                    .inner;
+                if r.on_hover_text(next.display().to_string()).clicked() {
+                    self.save = Some(SaveDialog {
+                        title: format!(
+                            "{} → {}",
+                            if label.is_empty() { "—" } else { &label },
+                            scenes::version_label_of(&next)
+                        ),
+                        path: next,
+                        comment: String::new(),
+                        from: label,
+                    });
+                }
+            }
+            None => {
+                let scan = host.pipe.scan.clone();
+                let shots: Vec<_> = scan
+                    .as_ref()
+                    .map(|s| s.entities.iter().filter(|e| e.kind == EntityKind::Shot).cloned().collect())
+                    .unwrap_or_default();
+                ui.label(RichText::new("Not a scene of this project yet.").size(11.5).color(pal.muted));
+                if shots.is_empty() {
+                    return;
+                }
+                ui.add_space(6.0);
+                if self.shot.as_ref().is_none_or(|s| !shots.iter().any(|e| &e.name == s)) {
+                    self.shot = Some(shots[0].name.clone());
+                }
+                let current = self.shot.clone().unwrap_or_default();
+                ui.horizontal(|ui| {
+                    egui::ComboBox::from_id_salt("houdini-shot").selected_text(&current).width(140.0).show_ui(
+                        ui,
+                        |ui| {
+                            for e in &shots {
+                                ui.selectable_value(&mut self.shot, Some(e.name.clone()), &e.name);
+                            }
+                        },
+                    );
+                    let Some(entity) = shots.iter().find(|e| e.name == current) else { return };
+                    let project_name = scan.as_ref().map(|s| s.name.clone()).unwrap_or_default();
+                    let Some(mut path) =
+                        scenes::new_scene_path(&host.pipe.cfg, &project_name, &entity.dir, &entity.name, "", "houdini")
+                    else {
+                        return;
+                    };
+                    // Taken (a scene of that name exists): the next free version.
+                    while path.exists() {
+                        let name = pyfs::file_name(&path);
+                        let ext = backpack_core::pipeline::names::full_ext(&name);
+                        match backpack_core::pipeline::names::parse_version(&name[..name.len() - ext.len()]) {
+                            Some(v) => path = path.with_file_name(format!("{}{ext}", v.next_stem())),
+                            None => break,
+                        }
+                    }
+                    let r = ui
+                        .add_enabled_ui(!host.hou.busy(), |ui| {
+                            button(ui, &pal, Kind::Outline, Some(Icon::Plus), "Save into shot…")
+                        })
+                        .inner;
+                    if r.on_hover_text(path.display().to_string()).clicked() {
+                        self.save = Some(SaveDialog {
+                            title: format!("{} → {}", entity.name, scenes::version_label_of(&path)),
+                            path,
+                            comment: String::new(),
+                            from: String::new(),
+                        });
+                    }
+                });
+            }
+        }
+        self.save_dialog(ui, host, &project);
     }
 
-    fn send(&mut self, kind: SendKind, payload: Value, ctx: &egui::Context) {
-        let ctx = ctx.clone();
-        let handle = std::thread::spawn(move || {
-            let r = houdini::send_to(houdini::address(), &payload).map_err(|e| e.to_string());
-            ctx.request_repaint();
-            r
+    fn save_dialog(&mut self, ui: &Ui, host: &mut Host, project: &Path) {
+        let Some(d) = &mut self.save else { return };
+        let pal = host.palette;
+        let mut close = false;
+        let mut go = false;
+        let r = modal(ui.ctx(), &pal, Id::new("houdini-save"), 420.0, |ui| {
+            modal_title(ui, &pal, &d.title);
+            ui.label(RichText::new(d.path.display().to_string()).font(theme::mono(10.5)).color(pal.faint));
+            ui.add_space(8.0);
+            caption(ui, &pal, "What changed?");
+            ui.add_space(4.0);
+            let edit = text_field(ui, &mut d.comment, "Comment", f32::INFINITY);
+            if ui.memory(|m| m.focused().is_none()) {
+                edit.request_focus();
+            }
+            go |= ui.input(|i| i.key_pressed(egui::Key::Enter));
+            ui.add_space(14.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                go |= button(ui, &pal, Kind::Primary, None, "Save in Houdini").clicked();
+                close |= button(ui, &pal, Kind::Ghost, None, "Cancel").clicked();
+            });
         });
-        self.result = None;
-        self.sending = Some(Sending { kind, handle });
+        close |= r.should_close();
+        if go {
+            let info = VersionInfo {
+                comment: d.comment.trim().to_string(),
+                user: scenes::user_name(),
+                time: scenes::now(),
+                from: d.from.clone(),
+            };
+            let payload = houdini::save_scene_payload(&houdini::houdini_path(&d.path));
+            host.hou.send(
+                "Saving in Houdini",
+                payload,
+                After::RecordVersion { project: project.to_path_buf(), info },
+                &host.ctx.clone(),
+            );
+            self.save = None;
+        } else if close {
+            self.save = None;
+        }
+    }
+
+    fn send_section(&mut self, ui: &mut Ui, host: &mut Host, me: &str) {
+        let pal = host.palette;
+        let online = host.hou.online();
+        caption(ui, &pal, "Send to Houdini");
+        ui.add_space(4.0);
+        // What would be sent: a material, or a single texture, selected in
+        // the Explorer wired into this panel.
+        let pane = host.pane_for(me);
+        let selected: &[PathBuf] = pane.map(|p| p.selection()).unwrap_or(&[]);
+        let item = match selected {
+            [one] => pane.and_then(|p| p.item(one)),
+            _ => None,
+        };
+        let (payload, name, detail, action) = match item {
+            Some(Item::Material(m)) => {
+                let action = if host.hou.context == Context::Stage { "Build in Solaris" } else { "Build RS Material" };
+                (
+                    Some(houdini::material_from_scan(m)),
+                    m.name.clone(),
+                    util::plural(m.maps.len(), "map", "maps"),
+                    action,
+                )
+            }
+            Some(Item::Asset(a)) if a.asset_type == "texture" => {
+                let sub = if a.sub_type.is_empty() { "albedo" } else { a.sub_type.as_str() };
+                (Some(houdini::image_from_scan(a)), a.filename.clone(), sub.to_string(), "Add to RS Builder")
+            }
+            _ => (None, String::new(), String::new(), ""),
+        };
+        let Some(payload) = payload else {
+            ui.label(RichText::new("Select one material or texture in the Explorer.").color(pal.muted));
+            return;
+        };
+        ui.add(egui::Label::new(RichText::new(&name).font(theme::mono(12.5)).color(pal.text)).truncate());
+        ui.label(RichText::new(&detail).size(11.5).color(pal.muted));
+        ui.add_space(6.0);
+        let is_material = matches!(item, Some(Item::Material(_)));
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let r = ui
+                .add_enabled_ui(online && !host.hou.busy(), |ui| {
+                    button(ui, &pal, Kind::Primary, Some(Icon::Send), action)
+                })
+                .inner;
+            let r = if online { r } else { r.on_disabled_hover_text(OFFLINE_HELP) };
+            if r.clicked() {
+                let payload = if is_material { houdini::with_context(payload, host.hou.context) } else { payload };
+                host.hou.send(name.clone(), payload, After::Nothing, &host.ctx.clone());
+            }
+            if is_material {
+                let targets = [Seg::Text("/mat"), Seg::Text("Solaris")];
+                let current = usize::from(host.hou.context == Context::Stage);
+                if let Some(i) = segmented(ui, &pal, "houdini-context", &targets, Some(current), true) {
+                    host.hou.context = if i == 1 { Context::Stage } else { Context::Obj };
+                }
+            }
+        });
     }
 }
 
@@ -111,90 +294,34 @@ impl Extension for Houdini {
     }
 
     fn ui(&mut self, ui: &mut Ui, host: &mut Host, me: &str) {
-        if !self.poller {
-            self.start_poller(ui.ctx());
-        }
-        self.finish_send();
+        host.hou.ensure_started(ui.ctx());
         let pal = host.palette;
-        let online = self.online.load(Ordering::Relaxed);
-
+        let online = host.hou.online();
         ui.horizontal(|ui| {
             if online {
                 badge(ui, &pal, Some(Icon::Check), "Connected", Tone::Ok);
+                if let Some(v) = host.hou.session().map(|s| s.houdini).filter(|v| !v.is_empty()) {
+                    ui.label(RichText::new(format!("Houdini {v}")).size(11.5).color(pal.muted));
+                }
             } else {
                 badge(ui, &pal, None, "Offline", Tone::Neutral);
+            }
+            if host.hou.busy() {
+                ui.add(egui::Spinner::new().size(12.0).color(pal.muted));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let address = format!("127.0.0.1:{}", houdini::PORT);
                 ui.label(RichText::new(address).font(theme::mono(10.5)).color(pal.faint));
             });
         });
-
-        // What would be sent: a material, or a single texture, selected in
-        // the Explorer wired into this panel.
-        let pane = host.pane_for(me);
-        let selected: &[std::path::PathBuf] = pane.map(|p| p.selection()).unwrap_or(&[]);
-        let target = match selected {
-            [one] => match pane.and_then(|p| p.item(one)) {
-                Some(Item::Material(m)) => Some((
-                    SendKind::Material,
-                    m.name.clone(),
-                    util::plural(m.maps.len(), "map", "maps"),
-                    "Build RS Material",
-                )),
-                Some(Item::Asset(a)) if a.asset_type == "texture" => {
-                    let sub = if a.sub_type.is_empty() { "albedo" } else { a.sub_type.as_str() };
-                    Some((SendKind::Image, a.filename.clone(), sub.to_string(), "Add to RS Builder"))
-                }
-                _ => None,
-            },
-            _ => None,
-        };
         ui.add_space(6.0);
-        match &target {
-            Some((_, name, detail, _)) => {
-                ui.add(egui::Label::new(RichText::new(name).font(theme::mono(12.5)).color(pal.text)).truncate());
-                ui.label(RichText::new(detail).size(11.5).color(pal.muted));
-            }
-            None => {
-                ui.label(RichText::new("Select one material or texture in the Explorer.").color(pal.muted));
-            }
-        }
-
-        let busy = self.sending.is_some();
-        if let Some((kind, _, _, action)) = target {
-            ui.add_space(6.0);
-            let text = if busy { "Sending…" } else { action };
-            let r =
-                ui.add_enabled_ui(online && !busy, |ui| button(ui, &pal, Kind::Primary, Some(Icon::Send), text)).inner;
-            let r = if online { r } else { r.on_disabled_hover_text(OFFLINE_HELP) };
-            if r.clicked() {
-                let payload = match pane.and_then(|p| p.item(&selected[0])) {
-                    Some(Item::Material(m)) => houdini::material_from_scan(m),
-                    Some(Item::Asset(a)) => houdini::image_from_scan(a),
-                    None => return,
-                };
-                self.send(kind, payload, ui.ctx());
-            }
-        }
-
-        if let Some((msg, ok, at)) = &self.result {
-            let age = at.elapsed();
-            if *ok && age > Duration::from_secs(4) {
-                self.result = None;
-            } else {
-                ui.add_space(6.0);
-                if *ok {
-                    badge(ui, &pal, Some(Icon::Check), msg, Tone::Ok);
-                    ui.ctx().request_repaint_after(Duration::from_secs(4).saturating_sub(age));
-                } else {
-                    ui.label(RichText::new(msg).size(11.5).color(pal.danger));
-                }
-            }
-        }
-        if !online && self.result.is_none() {
-            ui.add_space(6.0);
+        if !online {
             ui.label(RichText::new(OFFLINE_HELP).size(11.5).color(pal.muted));
+            ui.add_space(8.0);
+        } else {
+            self.scene_section(ui, host);
+            divider(ui, &pal);
         }
+        self.send_section(ui, host, me);
     }
 }

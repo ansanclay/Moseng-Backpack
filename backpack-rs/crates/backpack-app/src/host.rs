@@ -266,6 +266,8 @@ pub struct Host {
     pub request_settings: bool,
     /// The open project's pipeline (shots, scene versions, outputs).
     pub pipe: crate::pipe::Pipeline,
+    /// A running Backpack for Houdini.
+    pub hou: crate::hou::HoudiniLink,
     events: Vec<Event>,
     scan_gen: u64,
     scan_tx: Sender<ScanMsg>,
@@ -300,6 +302,7 @@ impl Host {
             job: None,
             request_settings: false,
             pipe: crate::pipe::Pipeline::default(),
+            hou: crate::hou::HoudiniLink::default(),
             events: Vec::new(),
             scan_gen: 0,
             scan_tx,
@@ -845,6 +848,9 @@ impl Host {
         if self.pipe.poll() {
             self.emit(Event::PipelineScanned);
         }
+        for done in self.hou.poll() {
+            self.finish_houdini(done);
+        }
         if self.job.as_ref().is_some_and(|j| j.handle.is_finished()) {
             let job = self.job.take().expect("checked above");
             match job.handle.join() {
@@ -1258,6 +1264,42 @@ impl Host {
                 }
             }))
         });
+    }
+
+    /// A Houdini request finished: say how it went, and record a saved
+    /// scene version's note.
+    fn finish_houdini(&mut self, (what, result, after): crate::hou::Done) {
+        use backpack_core::pipeline::scenes;
+        let reply = match result {
+            Ok(v) => v,
+            Err(e) => {
+                self.notify(format!("{what}: Houdini did not answer ({e})"));
+                return;
+            }
+        };
+        let status = reply.get("status").and_then(serde_json::Value::as_str).unwrap_or("");
+        let message = reply.get("message").and_then(serde_json::Value::as_str).unwrap_or("");
+        if status == "error" {
+            self.notify(format!("{what} failed: {message}"));
+            return;
+        }
+        match after {
+            crate::hou::After::RecordVersion { project, info } => {
+                let saved = reply.get("path").and_then(serde_json::Value::as_str).map(PathBuf::from);
+                if let Some(path) = saved {
+                    let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
+                    let label = scenes::version_label_of(&path);
+                    if let Err(e) = scenes::save_info(&project, &dir, &scenes::group_of(&path), &label, info) {
+                        log::warn!("recording the version note failed: {e}");
+                    }
+                    self.notify(format!("Houdini saved {}", pyfs::file_name(&path)));
+                }
+                self.pipe.rescan(&self.ctx.clone());
+            }
+            crate::hou::After::Nothing => {
+                self.notify(if message.is_empty() { what } else { message.to_string() });
+            }
+        }
     }
 
     /// "Copy as half resolution": write `target` copies of a material's maps.

@@ -15,6 +15,7 @@
 
 use std::path::{Path, PathBuf};
 
+use backpack_core::houdini::{self, Context};
 use backpack_core::pipeline::{self, EntityInfo, EntityKind, Output, OutputKind, SceneGroup, VersionInfo, scenes};
 use backpack_core::pyfs;
 use egui::{Align2, CornerRadius, FontId, Id, Rect, RichText, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
@@ -22,6 +23,7 @@ use egui::{Align2, CornerRadius, FontId, Id, Rect, RichText, Sense, Stroke, Ui, 
 use crate::event::Event;
 use crate::extension::{Extension, Slot};
 use crate::host::Host;
+use crate::hou::After;
 use crate::icons::{self, Icon};
 use crate::pipe::Pick;
 use crate::platform;
@@ -350,6 +352,15 @@ impl ProjectBrowser {
             if menu_item(ui, &pal, Icon::Open, "Open", false) {
                 util::open_path(&path);
             }
+            if g.dcc == "houdini" && host.hou.online() && menu_item(ui, &pal, Icon::Send, "Open in Houdini", false) {
+                let payload = houdini::open_scene_payload(&houdini::houdini_path(&path));
+                host.hou.send(
+                    format!("Opening {}", pyfs::file_name(&path)),
+                    payload,
+                    After::Nothing,
+                    &ui.ctx().clone(),
+                );
+            }
             for other in files.iter().skip(1) {
                 if menu_item(ui, &pal, Icon::Open, &format!("Open the {} file", pyfs::ext_lower(other)), false) {
                     util::open_path(other);
@@ -603,6 +614,27 @@ impl ProjectBrowser {
             {
                 ui.ctx().copy_text(pyfs::norm_str(&set.houdini_pattern()));
                 host.notify("Path copied".to_string());
+            }
+            if kind == OutputKind::Product {
+                let online = host.hou.online() && host.hou.session().is_some_and(|s| s.protocol >= 2);
+                for (label, context, tip) in [
+                    ("Houdini", Context::Obj, "Import into /obj (File / Alembic / USD Import SOP)"),
+                    ("Solaris", Context::Stage, "Import into /stage (Reference / Volume / SOP Create LOP)"),
+                ] {
+                    let r =
+                        ui.add_enabled_ui(online, |ui| button(ui, &pal, Kind::Outline, Some(Icon::Send), label)).inner;
+                    let r = if online {
+                        r.on_hover_text(tip)
+                    } else {
+                        r.on_disabled_hover_text("Start Backpack for Houdini (protocol 2)")
+                    };
+                    if r.clicked() {
+                        let path = pyfs::norm_str(&set.houdini_pattern());
+                        let payload =
+                            houdini::import_cache_payload(&path, &o.name, set.ext.trim_start_matches('.'), context);
+                        host.hou.send(format!("Importing {}", o.name), payload, After::Nothing, &host.ctx.clone());
+                    }
+                }
             }
         });
         ui.add_space(8.0);
@@ -903,6 +935,7 @@ impl Extension for ProjectBrowser {
 
     fn ui(&mut self, ui: &mut Ui, host: &mut Host, me: &str) {
         let pal = host.palette;
+        host.hou.ensure_started(ui.ctx());
         self.dialogs(ui, host);
         let Some(project) = host.pipe.project.clone() else {
             empty_state(

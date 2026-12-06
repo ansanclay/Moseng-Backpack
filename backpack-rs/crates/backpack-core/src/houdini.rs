@@ -90,6 +90,98 @@ pub fn image_payload(abs_path: &str, sub_type: &str, name: &str) -> Value {
     })
 }
 
+// ── Protocol 2: the pipeline ────────────────────────────────────────────────
+
+/// Where things go in Houdini: `/obj` (and `/mat`), or Solaris `/stage`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Context {
+    #[default]
+    Obj,
+    Stage,
+}
+
+impl Context {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Context::Obj => "obj",
+            Context::Stage => "stage",
+        }
+    }
+}
+
+/// What a running Houdini told `ping` (protocol 2; older plugins only say
+/// "pong", which leaves these empty).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Session {
+    pub protocol: u32,
+    /// The open scene file (`untitled.hip` when none was saved).
+    pub hip: String,
+    pub houdini: String,
+    pub unsaved: bool,
+}
+
+impl Session {
+    pub fn from_reply(v: &Value) -> Self {
+        let s = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
+        Self {
+            protocol: v.get("protocol").and_then(Value::as_u64).unwrap_or(1) as u32,
+            hip: s("hip"),
+            houdini: s("houdini"),
+            unsaved: v.get("unsaved").and_then(Value::as_bool).unwrap_or(false),
+        }
+    }
+
+    /// A scene that was saved somewhere (not the default untitled one).
+    pub fn has_file(&self) -> bool {
+        !self.hip.is_empty() && !self.hip.to_lowercase().ends_with("untitled.hip")
+    }
+}
+
+/// Ask what is open. `Err` when nothing listens; `Ok(None)` when Houdini is
+/// there but busy (no answer within `timeout`).
+pub fn ping_at(addr: SocketAddr, timeout: Duration) -> io::Result<Option<Session>> {
+    let body = serde_json::to_vec(&json!({"version": 2, "action": "ping"})).map_err(io::Error::other)?;
+    let mut stream = TcpStream::connect_timeout(&addr, PROBE_TIMEOUT)?;
+    stream.set_read_timeout(Some(timeout))?;
+    stream.set_write_timeout(Some(timeout))?;
+    let mut frame = (body.len() as u32).to_be_bytes().to_vec();
+    frame.extend_from_slice(&body);
+    stream.write_all(&frame)?;
+    Ok(recv_frame(&mut stream).map(|v| Session::from_reply(&v)))
+}
+
+/// `save_scene`: save the open scene as `path` (a new version; Houdini
+/// refuses to overwrite).
+pub fn save_scene_payload(path: &str) -> Value {
+    json!({"version": 2, "action": "save_scene", "path": path})
+}
+
+/// `open_scene`: open a scene file.
+pub fn open_scene_payload(path: &str) -> Value {
+    json!({"version": 2, "action": "open_scene", "path": path})
+}
+
+/// `import_cache`: bring a cache in (`path` with `$F4` for sequences).
+pub fn import_cache_payload(path: &str, name: &str, kind: &str, context: Context) -> Value {
+    json!({"version": 2, "action": "import_cache", "path": path, "name": name, "kind": kind, "context": context.as_str()})
+}
+
+/// A material payload aimed at `/mat` or at a Solaris Material Library.
+pub fn with_context(mut payload: Value, context: Context) -> Value {
+    if context == Context::Stage
+        && let Some(obj) = payload.as_object_mut()
+    {
+        obj.insert("version".into(), json!(2));
+        obj.insert("context".into(), json!("stage"));
+    }
+    payload
+}
+
+/// Houdini paths use forward slashes.
+pub fn houdini_path(path: &Path) -> String {
+    resolved(path).replace('\\', "/")
+}
+
 /// Payload for a scanned material: first map per sub-type (untyped maps
 /// count as albedo), resolved paths, preview if it exists.
 pub fn material_from_scan(mat: &ScannedMaterial) -> Value {
@@ -148,6 +240,28 @@ mod tests {
         let reply = send_to(addr, &image_payload("D:/n.png", "normal", "n.png")).unwrap();
         assert_eq!(reply, json!({"status": "sent"}));
         assert_eq!(server.join().unwrap()["sub_type"], "normal");
+    }
+
+    #[test]
+    fn pipeline_payloads_and_ping() {
+        let (addr, server) = serve_once(Some(json!({
+            "status": "pong", "protocol": 2, "hip": "J:/P/work/Base/0001/hip/P_Base_v003.hip",
+            "houdini": "20.5.684", "unsaved": true
+        })));
+        let s = ping_at(addr, Duration::from_secs(2)).unwrap().unwrap();
+        assert_eq!((s.protocol, s.houdini.as_str(), s.unsaved, s.has_file()), (2, "20.5.684", true, true));
+        assert_eq!(server.join().unwrap()["action"], "ping");
+        // An old plugin: only "pong".
+        let old = Session::from_reply(&json!({"status": "pong"}));
+        assert_eq!((old.protocol, old.has_file()), (1, false));
+
+        let p = import_cache_payload("D:/c/fire.$F4.bgeo.sc", "fire", "bgeo.sc", Context::Stage);
+        assert_eq!((p["action"].as_str(), p["context"].as_str()), (Some("import_cache"), Some("stage")));
+        let m = with_context(material_payload("Rock", &IndexMap::new(), ""), Context::Stage);
+        assert_eq!((m["context"].as_str(), m["version"].as_u64()), (Some("stage"), Some(2)));
+        let m = with_context(material_payload("Rock", &IndexMap::new(), ""), Context::Obj);
+        assert!(m.get("context").is_none());
+        assert_eq!(save_scene_payload("D:/a.hip")["action"], "save_scene");
     }
 
     #[test]

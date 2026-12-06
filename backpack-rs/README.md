@@ -83,6 +83,8 @@ instances (`wiring.rs`):
 | Explorer | Collection | `collect` | what *Add Selection* takes |
 | Explorer | Importer | `target` | the default destination |
 | Explorer | Sequence Namer | `target` | the folder *Explorer's folder* takes |
+| Explorer | Media Player | `select` | plays the sequence of the selected image |
+| Project Browser | Media Player | `media` | plays the render picked in its Media tab |
 
 The first instances are wired together, so one of each works out of the box;
 duplicates start unwired and independent. Press **Tab** (or Window → Panel
@@ -149,9 +151,16 @@ Built-in extensions:
   Replace* for anything else. Frame numbers and extensions are never
   touched. The preview shows every change first; a name that is already
   taken blocks the rename, and a rename that fails half-way is undone.
-* **Houdini** — sends the selected material (full RS material network) or
-  texture (node in the active RS Material Builder) to *Backpack for Houdini*
-  on TCP 29700; connection status is polled every 3 s.
+* **Project Browser** — the open project as a pipeline (see
+  [Project pipeline](#project-pipeline)): shots and assets, the versions of
+  their scene files, caches and renders.
+* **Media Player** — plays image sequences (EXR / PNG / JPG …): a render
+  picked in the Project Browser or the sequence of an image selected in an
+  Explorer; layers (AOVs), versions side by side, scrubbing.
+* **Houdini** — the open Houdini scene (*Save as v007…*, or into a shot),
+  and sending the selected material (full RS network, into `/mat` or a
+  Solaris Material Library) or texture (node in the active RS Material
+  Builder) to *Backpack for Houdini* on TCP 29700.
 
 The shell adds **Quick-Open** (Ctrl+K or Window → Go to folder…): type part
 of a folder's path to jump there — substring matches first, then fuzzy ones —
@@ -181,6 +190,46 @@ panels), *Project* (active project, new-project template), *Appearance*
 *Advanced* (*Reset Metadata…* — deletes every sidecar under `BACKPACK/cache/JSON`
 after confirmation — and *Debug mode*, which logs to the console and
 `~/.moseng_backpack/debug.log`).
+
+## Project pipeline
+
+Inspired by Prism Pipeline, but built on the project's own folders: no
+fixed layout is required. `<project>/cache/pipeline.json` gives folders
+*roles* (scenes, assets, caches, renders, references — a name matches a
+folder anywhere, `a/b` is a path); until it is saved, roles are guessed from
+the project (the Project Browser shows "guessed roles"). Read by
+`backpack-core/src/pipeline/` on a worker thread whenever the project opens
+or changes (`host.pipe`).
+
+* **Shots and assets** are the folders inside the scenes / assets role
+  folders (`work/<Shot>`, `asset/<Asset>`); *New shot* makes the folder and
+  records a frame range and description. Without such folders, scenes
+  anywhere in the project are listed under their top-level folder.
+* **Scene versions** — every `.hip`/`.hiplc`/`.hipnc`, `.blend`, `.c4d`,
+  `.ma`/`.mb`, `.nk`, `.max`, `.aep`, `.spp` file, grouped by name with all
+  its versions (`_v001`, `_v02_20`; one version may exist in several
+  formats); backups (`backup/`, `_bak12`) are left out. The folders between
+  the shot and the file are its *task* (`0001/hip`); a folder named like a
+  department gives its department. Each version's comment, user, time and
+  source version live in `<project>/cache/versions/…`. *Save next version…*
+  copies the latest to `v+1`; *New scene from file…* brings a file in as
+  `v001` at the configured path pattern
+  (`0001/{dcc}/{project}_{entity}_{version}.{ext}` by default).
+* **Products** — caches and exports (`.bgeo.sc`, `.vdb`, `.abc`, `.usd*`,
+  `.fbx`, `.obj`, `.rs`, `.ass`…) in the caches role folders, as frame
+  sequences or single files, versioned by `v###` folders or name tokens.
+* **Media** — renders and movies in the renders role folders; with version
+  folders, each version's sub-folders are its layers (AOVs).
+
+**Houdini (protocol 2)** — with *Backpack for Houdini* (branch `pipeline`)
+running, the Houdini panel shows the scene Houdini has open; if it is a
+version of the project, *Save as v007…* has Houdini save it as the next
+version (the note is recorded when Houdini confirms); otherwise it can be
+saved into a shot as a first version. The Project Browser opens a version in
+Houdini, and imports a cache into `/obj` (File / Alembic / USD Import SOP)
+or **Solaris** `/stage` (Reference LOP for USD, Alembic and bgeo, Volume LOP
+for VDB, SOP Create LOP otherwise), appended after the display node.
+Materials can be built in a Solaris Material Library instead of `/mat`.
 
 ## Look
 
@@ -350,6 +399,11 @@ and the incremental refresh 1.7×.
     are not carried over (Refresh creates new ones and removes the orphans),
     so tags and notes on such items are lost — it is meant for render
     output, not for tagged library assets.
+25. **The project pipeline is Rust-only** (Project Browser, Media Player,
+    Houdini protocol 2). Its files — `<project>/cache/pipeline.json` and
+    `cache/versions/` — are ignored by the Python app; the project folders
+    themselves are only written by the actions that say so (new shot, save /
+    copy a version, new scene from file).
 
 Kept for parity on purpose: the scanner's folder heuristics, including a quirk
 where a container is mistaken for a material when a child folder name happens
@@ -378,6 +432,14 @@ Moseng Backpack을 Rust로 다시 만든 버전입니다. **Explorer가 호스�
   필드 단위로 동일, Refresh 결과 사이드카가 바이트 단위로 동일, Synapse 그래프가 노드·엣지 단위로 동일,
   Houdini 전송 페이로드가 동일, 해상도 다운스케일 결과(파일·픽셀 크기)가 동일, 태그 대표 이미지 기록이 동일.
 * Ctrl+K로 폴더 바로가기(Quick-Open), 3D View 패널에서 머티리얼을 구체로 확인할 수 있습니다.
+* **프로젝트 파이프라인(Prism 참고)**: **Project Browser** 패널이 열린 프로젝트를 샷·에셋, 씬 파일의 모든
+  버전(코멘트·작성자·시간·원본 버전), 캐시(Products), 렌더(Media)로 보여 줍니다. 폴더 구조는 바꾸지 않고
+  `<프로젝트>/cache/pipeline.json`에서 폴더 역할(씬·에셋·캐시·렌더·레퍼런스)을 지정합니다(저장 전에는
+  프로젝트 폴더에서 추측). *다음 버전으로 저장*, 새 샷/에셋, 파일에서 새 씬 만들기를 지원합니다.
+* **Media Player**: EXR·PNG 시퀀스 재생(레이어/AOV, 버전 나란히 비교, 스크러빙, Space·←·→).
+* **Houdini 연동(프로토콜 2, Backpack for Houdini의 `pipeline` 브랜치)**: Houdini에 열린 씬을 인식해 다음
+  버전으로 저장하고, 버전을 Houdini에서 열고, 캐시를 `/obj` 또는 **Solaris `/stage`**(Reference·Volume·
+  SOP Create LOP)로 가져오며, 머티리얼을 Solaris Material Library에 만들 수 있습니다.
 * **Sequence Namer**: PNG·EXR 시퀀스(몇 장~수천 장)와 그 폴더의 이름을 한 번에 바꿉니다. 폴더를 고르면
   이름 조각이 칩으로 나오고, 칩을 눌러 지우면 모든 프레임에서 그 부분이 빠집니다
   (`261109_Sequence_in_fin_00123` → `Sequence_in_00123`). 찾기 → 바꾸기도 됩니다. 프레임 번호와 확장자는

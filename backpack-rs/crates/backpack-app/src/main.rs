@@ -9,6 +9,7 @@ mod explorer;
 mod ext;
 mod extension;
 mod host;
+mod hou;
 mod icons;
 mod instance;
 mod logging;
