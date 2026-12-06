@@ -163,7 +163,9 @@ const DEFAULT_TREE: &[(&str, &str, &[DefaultChild])] = &[
     ("Models", "Models", &[("3D_Assets", ScanMode::ModelFolder, &[]), ("Foliages", ScanMode::ModelFolder, &[])]),
 ];
 
-const USER_FOLDERS_FILE: &str = ".user_folders.json";
+fn user_folders_path(backpack_root: &Path) -> PathBuf {
+    crate::root::cache_dir(backpack_root).join(crate::root::USER_FOLDERS_FILE)
+}
 
 fn assets_root(backpack_root: &Path) -> PathBuf {
     backpack_root.join(ASSETS_DIR_NAME)
@@ -191,7 +193,7 @@ pub fn ensure_quixel_folders(backpack_root: &Path) {
 /// `{category_disk_name: [subfolder, ...]}` from `.user_folders.json`.
 pub fn load_user_folders(backpack_root: &Path) -> IndexMap<String, Vec<String>> {
     let mut out = IndexMap::new();
-    let Ok(text) = fs::read_to_string(backpack_root.join(USER_FOLDERS_FILE)) else { return out };
+    let Ok(text) = fs::read_to_string(user_folders_path(backpack_root)) else { return out };
     let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&text) else { return out };
     for (cat, names) in map {
         let names = names
@@ -204,7 +206,11 @@ pub fn load_user_folders(backpack_root: &Path) -> IndexMap<String, Vec<String>> 
 }
 
 fn save_user_folders(backpack_root: &Path, data: &IndexMap<String, Vec<String>>) -> io::Result<()> {
-    pyjson::write_text(&backpack_root.join(USER_FOLDERS_FILE), &pyjson::dumps(data, true))
+    let path = user_folders_path(backpack_root);
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    pyjson::write_text(&path, &pyjson::dumps(data, true))
 }
 
 /// Best-guess scan mode for a user-added folder based on its category.
@@ -296,7 +302,11 @@ fn walk_project_dir(folder: &Path, parent: &mut FolderNode, depth: usize) {
     let mut dirs: Vec<_> = pyfs::scandir(folder).into_iter().filter(|e| e.is_dir).collect();
     pyfs::sort_normcase(&mut dirs);
     for e in dirs {
-        if e.name.starts_with('.') || PROJECT_SKIP_DIRS.contains(&e.name.as_str()) {
+        // The project's own `cache/` of app data is not part of the project.
+        if e.name.starts_with('.')
+            || PROJECT_SKIP_DIRS.contains(&e.name.as_str())
+            || crate::root::is_app_cache_dir(&e.path)
+        {
             continue;
         }
         let mut node = FolderNode::new(&e.name, &disk_to_display(&e.name), e.path.clone(), ScanMode::Files);

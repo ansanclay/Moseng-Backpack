@@ -10,6 +10,7 @@ broadcasts every update to all registered instances. Dialogs are parented to
 `self._win` (the shell window).
 """
 
+import logging
 import os
 import re
 import shutil
@@ -36,7 +37,7 @@ from backpack.core.preview import (
     ensure_preview, generate_previews_for_folder,
     set_backpack_root as _preview_set_root,
 )
-from backpack.core.folder_model import JSON_DIR_NAME
+from backpack.core import layout
 from backpack.constants import QUIXEL_PREVIEW_PATTERNS
 from backpack.core.tag_registry import (
     load_tag_registry, save_tag_registry, get_or_create_tag, set_tag_head, TagInfo,
@@ -585,6 +586,11 @@ class LibrarySession(QObject):
 
         root = Path(f"{drive_letter}:/BACKPACK")
         root.mkdir(parents=True, exist_ok=True)
+        # Libraries laid out the old way move their data into cache/.
+        moved = layout.migrate_library_layout(root)
+        if moved:
+            logging.getLogger(__name__).info("moved %s into %s", ", ".join(moved), layout.cache_dir(root))
+        layout.cache_dir(root).mkdir(parents=True, exist_ok=True)
 
         self._backpack_root = root
         _meta_set_root(root)
@@ -607,6 +613,7 @@ class LibrarySession(QObject):
         # Restore the active project (if any) into the Project panel(s).
         if self.settings.project_root and Path(self.settings.project_root).exists():
             self._project_root = Path(self.settings.project_root)
+            layout.set_project_root(self._project_root)
             _phase("Restoring project…")
             for pt in self._project_trees:
                 pt.load_project(self._project_root)
@@ -622,6 +629,7 @@ class LibrarySession(QObject):
 
     def set_project_root(self, path: Path):
         self._project_root = path
+        layout.set_project_root(path)
         self.settings.project_root = str(path)
         save_settings(self.settings)
         for pt in self._project_trees:
@@ -784,7 +792,7 @@ class LibrarySession(QObject):
         if self._sync_worker and self._sync_worker.isRunning():
             return
 
-        sync_stamp = self._backpack_root / ".backpack_last_sync"
+        sync_stamp = layout.cache_dir(self._backpack_root) / layout.LAST_SYNC_FILE
         since: float | None = None
         if sync_stamp.exists():
             try:
@@ -835,7 +843,7 @@ class LibrarySession(QObject):
         if not self._backpack_root:
             return
 
-        json_root = self._backpack_root / JSON_DIR_NAME
+        json_root = layout.json_root(self._backpack_root)
         total = sum(1 for _ in json_root.rglob("*.json")) if json_root.exists() else 0
 
         reply = QMessageBox.warning(
@@ -854,7 +862,7 @@ class LibrarySession(QObject):
         if json_root.exists():
             shutil.rmtree(json_root, ignore_errors=True)
 
-        sync_stamp = self._backpack_root / ".backpack_last_sync"
+        sync_stamp = layout.cache_dir(self._backpack_root) / layout.LAST_SYNC_FILE
         if sync_stamp.exists():
             sync_stamp.unlink()
 

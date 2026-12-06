@@ -178,7 +178,7 @@ app's own sidecar / preview writes never trigger it.
 **Settings** has the Python dialog's tabs: *General* (drive, Quixel, keep
 panels), *Project* (active project, new-project template), *Appearance*
 (theme, the primary / secondary / background colours, font family and size) and
-*Advanced* (*Reset Metadata…* — deletes every sidecar under `BACKPACK/JSON`
+*Advanced* (*Reset Metadata…* — deletes every sidecar under `BACKPACK/cache/JSON`
 after confirmation — and *Debug mode*, which logs to the console and
 `~/.moseng_backpack/debug.log`).
 
@@ -233,10 +233,19 @@ numbers, a serif for the few headings.
 Shared files — same paths, same format:
 
 * `~/.moseng_backpack/settings.json` (unknown keys are preserved)
-* `BACKPACK/JSON/**/<stem>.json` sidecars (legacy `.json/` sidecars are migrated on read)
-* `BACKPACK/PREVIEWS/**/<stem>.jpeg` previews (512 px, JPEG q85)
-* `BACKPACK/.backpack_tags.json`, `.user_folders.json`, `.backpack_last_sync`
-* `BACKPACK/.index/library.db` (same schema and payloads)
+* `BACKPACK/cache/JSON/**/<stem>.json` sidecars (legacy `.json/` sidecars are migrated on read)
+* `BACKPACK/cache/PREVIEWS/**/<stem>.jpeg` previews (512 px, JPEG q85)
+* `BACKPACK/cache/.backpack_tags.json`, `.user_folders.json`, `.backpack_last_sync`
+* `BACKPACK/cache/.index/library.db` (same schema and payloads)
+* the open project's `<project>/cache/JSON/**` and `cache/PREVIEWS/**`, laid
+  out the same way relative to the project folder
+
+Everything the apps write is under a `cache/` folder. A library in the
+older layout (`BACKPACK/JSON`, `BACKPACK/PREVIEWS`, `BACKPACK/.index`, …) is
+moved into `BACKPACK/cache/` by whichever app opens it first (renames only;
+the scan index is rebuilt). Project files that still have in-folder `.json/`
+sidecars are moved into the project's `cache/` as they are read; old
+`.preview/` folders in projects are left alone and no longer used.
 
 How this was verified:
 
@@ -393,5 +402,5 @@ Moseng Backpack을 Rust로 다시 만든 버전입니다. **Explorer가 호스�
 * Explorer에서 Delete 키 또는 우클릭 → Delete로 선택 항목을 휴지통으로 보냅니다(확인 후, 사이드카 포함).
 * 열린 폴더의 파일이 바뀌면 0.7초 뒤 자동으로 다시 읽습니다. 설정 창은 Python과 같은 4개 탭
   (General·Project·Appearance·Advanced)이며, Advanced 탭의 *Reset Metadata…*는 확인 후
-  `BACKPACK/JSON`의 사이드카를 모두 삭제합니다.
+  `BACKPACK/cache/JSON`의 사이드카를 모두 삭제합니다.
 * Python과 의도적으로 다른 점과 아직 이식하지 않은 기능은 위 영문 섹션에 정리되어 있습니다.

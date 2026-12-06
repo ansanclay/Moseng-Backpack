@@ -1,12 +1,12 @@
 """JSON sidecar metadata system.
 
-New structure (when backpack_root is configured):
-  BACKPACK/JSON/<relative-path-from-ASSETS>/<stem>.json
+Library items:  BACKPACK/cache/JSON/<relative-path-from-ASSETS>/<stem>.json
+Project items:  <project>/cache/JSON/<relative-path-from-project>/<stem>.json
+Anything else (legacy, migrated on first read):
+                <asset_folder>/.json/<stem>_backpack.json
 
-Legacy structure (in-folder, for migration):
-  <asset_folder>/.json/<stem>_backpack.json
-
-Call set_backpack_root() once at startup (main_window.init_drive).
+Call set_backpack_root() once at startup (main_window.init_drive); the open
+project is set with layout.set_project_root().
 """
 
 import json
@@ -15,8 +15,10 @@ from pathlib import Path
 from dataclasses import dataclass, field, asdict
 from typing import Optional
 
-# Top-level metadata directory (sibling of ASSETS/)
-JSON_DIR_NAME = "JSON"
+from backpack.core import layout
+
+# Sidecar directory inside a library's / project's cache/ folder
+JSON_DIR_NAME = layout.JSON_DIR_NAME
 
 # Module-level root — set once at startup via set_backpack_root()
 _backpack_root: Optional[Path] = None
@@ -54,27 +56,21 @@ class MaterialMeta:
 # ── Path helpers ──────────────────────────────────────────────────────────────
 
 def json_path_for_file(filepath: Path) -> Path:
-    """Get the .json path for an asset file in BACKPACK/JSON/."""
-    if _backpack_root:
-        assets_root = _backpack_root / "ASSETS"
-        try:
-            rel = filepath.relative_to(assets_root)
-            return _backpack_root / JSON_DIR_NAME / rel.parent / f"{filepath.stem}.json"
-        except ValueError:
-            pass
+    """Get the .json path for an asset file in <store>/cache/JSON/."""
+    found = layout.store_rel(filepath, _backpack_root)
+    if found:
+        data, rel = found
+        return layout.json_root(data) / rel.parent / f"{filepath.stem}.json"
     # Fallback: legacy in-folder .json/ subdir
     return filepath.parent / ".json" / f"{filepath.stem}_backpack.json"
 
 
 def json_path_for_material(folder: Path) -> Path:
-    """Get the .json path for a material folder in BACKPACK/JSON/."""
-    if _backpack_root:
-        assets_root = _backpack_root / "ASSETS"
-        try:
-            rel = folder.relative_to(assets_root)
-            return _backpack_root / JSON_DIR_NAME / rel / f"{folder.name}.json"
-        except ValueError:
-            pass
+    """Get the .json path for a material folder in <store>/cache/JSON/."""
+    found = layout.store_rel(folder, _backpack_root)
+    if found:
+        data, rel = found
+        return layout.json_root(data) / rel / f"{folder.name}.json"
     # Fallback: legacy in-folder .json/ subdir
     return folder / ".json" / f"{folder.name}_backpack.json"
 

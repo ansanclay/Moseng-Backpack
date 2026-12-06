@@ -503,6 +503,12 @@ impl Host {
             return false;
         }
         self.status = format!("BACKPACK: {}", root_path.display());
+        // Libraries laid out the old way move their data into `cache/`.
+        let moved = root::migrate_library_layout(&root_path);
+        if !moved.is_empty() {
+            log::info!("moved {} into {}", moved.join(", "), root::cache_dir(&root_path).display());
+            self.notify(format!("Library data moved into {}", root::cache_dir(&root_path).display()));
+        }
         self.set_root(Some(root_path));
         true
     }
@@ -529,6 +535,7 @@ impl Host {
         if self.has_project_to_restore() {
             let project = PathBuf::from(&self.settings.project_root);
             self.project = Some(folder_model::build_project_tree(&project));
+            root::set_project_root(Some(project.clone()));
             self.project_root = Some(project);
         }
     }
@@ -556,9 +563,7 @@ impl Host {
         self.thumbs.set_library_root(root_path.as_deref());
         self.thumbs.clear();
         self.watcher.watch(&[]);
-        self.watcher.set_ignored(
-            root_path.iter().flat_map(|r| [r.join(root::JSON_DIR_NAME), r.join(root::PREVIEWS_DIR_NAME)]).collect(),
-        );
+        self.watcher.set_ignored(root_path.iter().map(|r| root::cache_dir(r)).collect());
         if root_path.is_none() {
             self.library = None;
             self.tags.clear();
@@ -589,6 +594,7 @@ impl Host {
     pub fn open_project(&mut self, path: PathBuf) {
         self.project = Some(folder_model::build_project_tree(&path));
         self.settings.project_root = path.to_string_lossy().into_owned();
+        root::set_project_root(Some(path.clone()));
         self.project_root = Some(path);
         let _ = self.settings.save();
         self.status = format!("Project: {}", self.settings.project_root);
@@ -604,6 +610,7 @@ impl Host {
 
     pub fn close_project(&mut self) {
         self.project = None;
+        root::set_project_root(None);
         self.project_root = None;
         self.settings.project_root.clear();
         let _ = self.settings.save();
@@ -1114,7 +1121,8 @@ impl Host {
         }
         let ctx = self.ctx.clone();
         self.spawn_job("Syncing library", move |progress| {
-            let stamp = root_path.join(".backpack_last_sync");
+            let stamp = root::cache_dir(&root_path).join(root::LAST_SYNC_FILE);
+            let _ = fs::create_dir_all(root::cache_dir(&root_path));
             let since = fs::read_to_string(&stamp).ok().and_then(|s| s.trim().parse::<f64>().ok());
             let report = |phase: &str, done: usize, total: usize, detail: &str| {
                 if let Ok(mut p) = progress.lock() {
@@ -1446,7 +1454,7 @@ mod tests {
         let tmp = tempfile::TempDir::new().unwrap();
         let root_dir = tmp.path().join("BACKPACK");
         let mat = root_dir.join("ASSETS").join("Materials").join("Rock");
-        let json = root_dir.join("JSON").join("Materials").join("Rock");
+        let json = root_dir.join("cache").join("JSON").join("Materials").join("Rock");
         fs::create_dir_all(&mat).unwrap();
         fs::create_dir_all(&json).unwrap();
         let tex = mat.join("rock_albedo.png");

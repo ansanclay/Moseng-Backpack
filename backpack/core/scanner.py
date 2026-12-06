@@ -94,18 +94,21 @@ def _load_meta_json(path: Path, cls):
 
 
 def _folder_caches(folder: Path, backpack_root: Path):
-    """Read BACKPACK/JSON/ and BACKPACK/PREVIEWS/ dirs once for a given asset folder.
+    """Read the cache/JSON/ and cache/PREVIEWS/ dirs once for a given folder
+    (the library's, or the open project's for project scans).
 
     Returns (json_names, preview_names, json_dir, preview_dir).
     Reduces syscall count from O(n_files) to O(1) per material folder.
     """
-    assets_root = backpack_root / "ASSETS"
+    from backpack.core import layout
+    found = layout.store_for(folder, backpack_root, layout.project_root())
+    base, data = found if found else (backpack_root / "ASSETS", backpack_root)
     try:
-        rel = folder.relative_to(assets_root)
+        rel = folder.relative_to(base)
     except ValueError:
         rel = Path(folder.name)
-    json_dir    = backpack_root / JSON_DIR_NAME / rel
-    preview_dir = backpack_root / PREVIEWS_DIR_NAME / rel
+    json_dir    = layout.json_root(data) / rel
+    preview_dir = layout.previews_root(data) / rel
     return (
         _read_dir_names(json_dir),
         _read_dir_names(preview_dir),
@@ -984,7 +987,8 @@ def sync_json_files(
         # Remove orphaned JSONs in BACKPACK/JSON/ for this folder
         if _folder_changed(folder):
             assets_root = backpack_root / "ASSETS"
-            json_root   = backpack_root / JSON_DIR_NAME
+            from backpack.core import layout
+            json_root   = layout.json_root(backpack_root)
             try:
                 rel = folder.relative_to(assets_root)
             except ValueError:

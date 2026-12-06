@@ -1,7 +1,8 @@
 //! 512 px JPEG preview cache — port of `backpack/core/preview.py`.
 //!
-//! With a library root configured: `BACKPACK/PREVIEWS/<rel-from-ASSETS>/<stem>.jpeg`
-//! Legacy (no root / outside ASSETS): `<parent>/.preview/<stem>_preview.jpg`
+//! Library items:  `BACKPACK/cache/PREVIEWS/<rel-from-ASSETS>/<stem>.jpeg`
+//! Project items:  `<project>/cache/PREVIEWS/<rel-from-project>/<stem>.jpeg`
+//! Anything else:  `<parent>/.preview/<stem>_preview.jpg` (legacy)
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -25,21 +26,26 @@ pub fn is_previewable_image(path: &Path) -> bool {
     IMAGE_EXTS.contains(&pyfs::ext_lower(path).as_str())
 }
 
+/// `(store data root, path relative to the store)`; see [`root::store_for`].
+fn store_rel(root: Option<&Path>, path: &Path) -> Option<(PathBuf, PathBuf)> {
+    let project = root::project_root();
+    let (base, data) = root::store_for(path, root, project.as_deref())?;
+    Some((data, pyfs::strip_prefix_ci(path, &base)?))
+}
+
+/// `<store>/cache/PREVIEWS/<rel>`, or the legacy in-folder `.preview/`.
 pub fn preview_dir_for_in(root: Option<&Path>, folder: &Path) -> PathBuf {
-    if let Some(root) = root
-        && let Some(rel) = pyfs::strip_prefix_ci(folder, &root.join(ASSETS_DIR_NAME))
-    {
-        return root.join(PREVIEWS_DIR_NAME).join(rel);
+    if let Some((data, rel)) = store_rel(root, folder) {
+        return root::previews_root(&data).join(rel);
     }
     folder.join(".preview")
 }
 
+/// `<store>/cache/PREVIEWS/<rel dir>/<stem>.jpeg`, or the legacy in-folder path.
 pub fn preview_path_for_in(root: Option<&Path>, filepath: &Path) -> PathBuf {
-    if let Some(root) = root
-        && let Some(rel) = pyfs::strip_prefix_ci(filepath, &root.join(ASSETS_DIR_NAME))
-    {
+    if let Some((data, rel)) = store_rel(root, filepath) {
         let parent = rel.parent().map(Path::to_path_buf).unwrap_or_default();
-        return root.join(PREVIEWS_DIR_NAME).join(parent).join(format!("{}.jpeg", pyfs::stem(filepath)));
+        return root::previews_root(&data).join(parent).join(format!("{}.jpeg", pyfs::stem(filepath)));
     }
     let parent = filepath.parent().unwrap_or(Path::new(""));
     parent.join(".preview").join(format!("{}_preview.jpg", pyfs::stem(filepath)))
@@ -204,7 +210,7 @@ pub fn generate_previews_for_folder(folder: &Path, since: Option<f64>) -> usize 
     files.par_iter().filter(|f| ensure_preview(f, false).is_some()).count()
 }
 
-const SYNC_SKIP: &[&str] = &["PREVIEWS", "JSON", ".preview", ".json", ".thumbs", "__MACOSX"];
+const SYNC_SKIP: &[&str] = &[PREVIEWS_DIR_NAME, "JSON", ".preview", ".json", ".thumbs", "__MACOSX"];
 
 fn collect_leaf_images(folder: &Path, out: &mut Vec<PathBuf>) {
     for e in pyfs::scandir(folder) {
@@ -290,7 +296,7 @@ pub fn sync_previews(
 /// (`fire.1003.bgeo.sc` → `fire.1003.bgeo.jpeg`) counts as live; Python
 /// deleted those on every Refresh because `.sc`/`.vdb` aren't image types.
 pub fn clean_orphaned_previews(backpack_root: &Path) -> usize {
-    let previews_root = backpack_root.join(PREVIEWS_DIR_NAME);
+    let previews_root = root::previews_root(backpack_root);
     let assets_root = backpack_root.join(ASSETS_DIR_NAME);
     if !previews_root.exists() {
         return 0;

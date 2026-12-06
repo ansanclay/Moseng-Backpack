@@ -131,7 +131,7 @@ def build_library(root: Path) -> None:
     _raw(A / "Gobo" / "legacy.ies")
     _raw(A / "Other" / "legacy.zip")
 
-    J = root / "JSON"
+    J = root / "cache" / "JSON"
     bw = J / "Materials" / "PBR_Materials" / "SOURCE_Poly" / "Brick_Wall_4K"
     _json(bw / "Brick_Wall_4K.json", {"tags": ["brick", "벽"], "rating": 3, "notes": "n", "extra_key": 1})
     _json(bw / "Brick_Wall_4K_Albedo.json", {"tags": ["albedo-tag"], "favorite": True})
@@ -139,7 +139,7 @@ def build_library(root: Path) -> None:
     _json(J / "Images" / "Textures" / "noise_pattern_4K.json", {"tags": ["noise"], "rating": 5})
     _json(J / "Images" / "Textures" / "decals" / "scratch_01_2K.json", {"notes": "decal"})
 
-    P = root / "PREVIEWS"
+    P = root / "cache" / "PREVIEWS"
     pb = P / "Materials" / "PBR_Materials" / "SOURCE_Poly" / "Brick_Wall_4K"
     _img(pb / "Brick_Wall_4K.jpeg")
     _img(pb / "Brick_Wall_4K_Normal.jpeg")

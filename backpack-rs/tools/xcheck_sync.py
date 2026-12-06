@@ -39,10 +39,10 @@ def main():
         build_library(b)
         # A stale preview and an orphaned sidecar for the cleanup passes.
         for r in (a, b):
-            stale = r / "PREVIEWS" / "Images" / "Textures" / "deleted_file.jpeg"
+            stale = r / "cache" / "PREVIEWS" / "Images" / "Textures" / "deleted_file.jpeg"
             stale.parent.mkdir(parents=True, exist_ok=True)
             stale.write_bytes(b"\xff\xd8\xff")
-            orphan = r / "JSON" / "Images" / "Textures" / "gone.json"
+            orphan = r / "cache" / "JSON" / "Images" / "Textures" / "gone.json"
             orphan.write_text("{}", encoding="utf-8")
 
         metadata.set_backpack_root(a)
@@ -57,8 +57,8 @@ def main():
             cwd=REPO / "backpack-rs", capture_output=True, check=True)
         rs_counts = tuple(int(x) for x in out.stdout.split())
 
-        ja, jb = tree(a, "JSON"), tree(b, "JSON")
-        pa, pb = tree(a, "PREVIEWS"), tree(b, "PREVIEWS")
+        ja, jb = tree(a, "cache/JSON"), tree(b, "cache/JSON")
+        pa, pb = tree(a, "cache/PREVIEWS"), tree(b, "cache/PREVIEWS")
         problems = []
         for k in sorted(set(ja) | set(jb)):
             if k not in ja or k not in jb:

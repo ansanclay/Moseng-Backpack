@@ -1,8 +1,9 @@
 //! JSON sidecar metadata — port of `backpack/core/metadata.py`.
 //!
-//! With a library root configured:  `BACKPACK/JSON/<rel-from-ASSETS>/<stem>.json`
-//! Legacy (no root / outside ASSETS): `<parent>/.json/<stem>_backpack.json`
-//! Legacy sidecars are migrated to the new location on first read.
+//! Library items:  `BACKPACK/cache/JSON/<rel-from-ASSETS>/<stem>.json`
+//! Project items:  `<project>/cache/JSON/<rel-from-project>/<stem>.json`
+//! Anything else:  `<parent>/.json/<stem>_backpack.json` (legacy)
+//! Legacy in-folder sidecars are moved to the new location on first read.
 
 use std::fs;
 use std::io;
@@ -14,7 +15,7 @@ use serde_json::Value;
 use crate::index;
 use crate::pyfs;
 use crate::pyjson;
-use crate::root::{self, ASSETS_DIR_NAME, JSON_DIR_NAME};
+use crate::root::{self, LAST_SYNC_FILE};
 
 /// Metadata for a single asset file (field order = Python dataclass order).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -165,21 +166,27 @@ fn legacy_json_for_material(folder: &Path) -> PathBuf {
     folder.join(".json").join(format!("{}_backpack.json", pyfs::file_name(folder)))
 }
 
+/// `(store data root, path relative to the store)` for library and project
+/// items; see [`root::store_for`].
+fn store_rel(root: Option<&Path>, path: &Path) -> Option<(PathBuf, PathBuf)> {
+    let project = root::project_root();
+    let (base, data) = root::store_for(path, root, project.as_deref())?;
+    Some((data, pyfs::strip_prefix_ci(path, &base)?))
+}
+
+/// `<store>/cache/JSON/<rel dir>/<stem>.json`, or the legacy in-folder path.
 pub fn json_path_for_file_in(root: Option<&Path>, filepath: &Path) -> PathBuf {
-    if let Some(root) = root
-        && let Some(rel) = pyfs::strip_prefix_ci(filepath, &root.join(ASSETS_DIR_NAME))
-    {
+    if let Some((data, rel)) = store_rel(root, filepath) {
         let parent = rel.parent().map(Path::to_path_buf).unwrap_or_default();
-        return root.join(JSON_DIR_NAME).join(parent).join(format!("{}.json", pyfs::stem(filepath)));
+        return root::json_root(&data).join(parent).join(format!("{}.json", pyfs::stem(filepath)));
     }
     legacy_json_for_file(filepath)
 }
 
+/// `<store>/cache/JSON/<rel>/<folder name>.json`, or the legacy in-folder path.
 pub fn json_path_for_material_in(root: Option<&Path>, folder: &Path) -> PathBuf {
-    if let Some(root) = root
-        && let Some(rel) = pyfs::strip_prefix_ci(folder, &root.join(ASSETS_DIR_NAME))
-    {
-        return root.join(JSON_DIR_NAME).join(rel).join(format!("{}.json", pyfs::file_name(folder)));
+    if let Some((data, rel)) = store_rel(root, folder) {
+        return root::json_root(&data).join(rel).join(format!("{}.json", pyfs::file_name(folder)));
     }
     legacy_json_for_material(folder)
 }
@@ -278,20 +285,20 @@ pub fn delete_material_meta(folder: &Path) {
 /// How many sidecars "Reset Metadata" would delete
 /// (Python: `sum(1 for _ in json_root.rglob("*.json"))`).
 pub fn count_metadata_files(backpack_root: &Path) -> usize {
-    pyfs::rglob_files_unsorted(&backpack_root.join(JSON_DIR_NAME))
+    pyfs::rglob_files_unsorted(&root::json_root(backpack_root))
         .iter()
         .filter(|p| pyfs::file_name(p).to_lowercase().ends_with(".json"))
         .count()
 }
 
 /// "Reset Metadata" (Settings → Advanced), as in the Python app: delete the
-/// whole `BACKPACK/JSON` tree and the last-sync stamp, so tags, ratings,
+/// whole `BACKPACK/cache/JSON` tree and the last-sync stamp, so tags, ratings,
 /// notes and favorites start over (the tag registry is kept). Returns the
 /// number of sidecars that were deleted.
 pub fn reset_all_metadata(backpack_root: &Path) -> usize {
     let total = count_metadata_files(backpack_root);
-    let _ = fs::remove_dir_all(backpack_root.join(JSON_DIR_NAME));
-    let _ = fs::remove_file(backpack_root.join(".backpack_last_sync"));
+    let _ = fs::remove_dir_all(root::json_root(backpack_root));
+    let _ = fs::remove_file(root::cache_dir(backpack_root).join(LAST_SYNC_FILE));
     total
 }
 
@@ -305,14 +312,14 @@ mod tests {
         let f = root.join("ASSETS").join("Images").join("Textures").join("noise_4K.png");
         assert_eq!(
             pyfs::norm_str(&json_path_for_file_in(Some(root), &f)),
-            "D:/BACKPACK/JSON/Images/Textures/noise_4K.json"
+            "D:/BACKPACK/cache/JSON/Images/Textures/noise_4K.json"
         );
         let m = root.join("ASSETS").join("Materials").join("PBR").join("Rock");
         assert_eq!(
             pyfs::norm_str(&json_path_for_material_in(Some(root), &m)),
-            "D:/BACKPACK/JSON/Materials/PBR/Rock/Rock.json"
+            "D:/BACKPACK/cache/JSON/Materials/PBR/Rock/Rock.json"
         );
-        // Outside ASSETS → legacy in-folder layout.
+        // Outside ASSETS (and with no project open) → legacy in-folder layout.
         let p = Path::new("E:/proj/tex/a.png");
         assert_eq!(pyfs::norm_str(&json_path_for_file_in(Some(root), p)), "E:/proj/tex/.json/a_backpack.json");
     }
@@ -329,7 +336,8 @@ mod tests {
     #[test]
     fn reset_deletes_sidecars_and_sync_stamp_but_keeps_tags() {
         let tmp = tempfile::TempDir::new().unwrap();
-        let root = tmp.path();
+        let lib = tmp.path();
+        let root = lib.join("cache");
         let deep = root.join("JSON").join("Materials").join("Rock");
         fs::create_dir_all(&deep).unwrap();
         fs::write(deep.join("Rock.json"), "{}").unwrap();
@@ -337,12 +345,12 @@ mod tests {
         fs::write(root.join("JSON").join("readme.txt"), "").unwrap();
         fs::write(root.join(".backpack_last_sync"), "1.0").unwrap();
         fs::write(root.join(".backpack_tags.json"), "{}").unwrap();
-        assert_eq!(count_metadata_files(root), 2);
-        assert_eq!(reset_all_metadata(root), 2);
+        assert_eq!(count_metadata_files(lib), 2);
+        assert_eq!(reset_all_metadata(lib), 2);
         assert!(!root.join("JSON").exists());
         assert!(!root.join(".backpack_last_sync").exists());
         assert!(root.join(".backpack_tags.json").exists());
-        assert_eq!(reset_all_metadata(root), 0);
+        assert_eq!(reset_all_metadata(lib), 0);
     }
 
     #[test]

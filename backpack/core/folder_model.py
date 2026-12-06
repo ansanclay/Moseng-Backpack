@@ -90,7 +90,9 @@ _DEFAULT_TREE = [
     ]),
 ]
 
-_USER_FOLDERS_FILE = ".user_folders.json"
+def _user_folders_path(backpack_root: Path) -> Path:
+    from backpack.core import layout
+    return layout.cache_dir(backpack_root) / layout.USER_FOLDERS_FILE
 
 
 def _assets_root(backpack_root: Path) -> Path:
@@ -117,7 +119,7 @@ def ensure_quixel_folders(backpack_root: Path) -> None:
 
 def _load_user_folders(backpack_root: Path) -> dict[str, list[str]]:
     """Load user-added subfolders. Returns {category_disk_name: [subfolder_name, ...]}."""
-    p = backpack_root / _USER_FOLDERS_FILE
+    p = _user_folders_path(backpack_root)
     if p.exists():
         try:
             return json.loads(p.read_text(encoding="utf-8"))
@@ -127,7 +129,8 @@ def _load_user_folders(backpack_root: Path) -> dict[str, list[str]]:
 
 
 def _save_user_folders(backpack_root: Path, data: dict[str, list[str]]) -> None:
-    p = backpack_root / _USER_FOLDERS_FILE
+    p = _user_folders_path(backpack_root)
+    p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
 
@@ -256,6 +259,9 @@ def _walk_project_dir(folder: Path, parent: FolderNode, depth: int) -> None:
         return
     for sub in entries:
         if sub.name.startswith(".") or sub.name in _PROJECT_SKIP_DIRS:
+            continue
+        from backpack.core import layout
+        if layout.is_app_cache_dir(sub):   # the project's own app-data cache/
             continue
         node = FolderNode(
             disk_name=sub.name,

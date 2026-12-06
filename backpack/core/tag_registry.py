@@ -1,4 +1,4 @@
-"""Tag registry - stores global tag data (color, head asset) in BACKPACK/.backpack_tags.json."""
+"""Tag registry - stores global tag data (color, head asset) in BACKPACK/cache/.backpack_tags.json."""
 
 import json
 from pathlib import Path
@@ -20,7 +20,8 @@ class TagRegistry:
 
 
 def _registry_path(backpack_root: Path) -> Path:
-    return backpack_root / ".backpack_tags.json"
+    from backpack.core import layout
+    return layout.cache_dir(backpack_root) / layout.TAGS_FILE
 
 
 def load_tag_registry(backpack_root: Path) -> dict[str, TagInfo]:
@@ -42,6 +43,7 @@ def save_tag_registry(backpack_root: Path, registry: dict[str, TagInfo]):
     """Save the tag registry to disk."""
     fp = _registry_path(backpack_root)
     data = {"tags": {name: asdict(info) for name, info in registry.items()}}
+    fp.parent.mkdir(parents=True, exist_ok=True)
     fp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
 
 

@@ -132,13 +132,16 @@ On the drive you picked, the app uses this layout:
 │   │   └── Foliages/
 │   └── Quixel/             ← (optional) Quixel / Megascans downloads
 │
-├── JSON/                   ← tags, ratings, notes  (auto-managed — don't edit)
-└── PREVIEWS/               ← cached thumbnails      (auto-managed — don't edit)
+└── cache/                  ← the app's own data     (auto-managed — don't edit)
+    ├── JSON/               ← tags, ratings, notes
+    └── PREVIEWS/           ← cached thumbnails
 ```
 
 **You only ever touch `ASSETS/`.** Drop your textures and models into the matching
-subfolders. The `JSON/` and `PREVIEWS/` folders are created and maintained
-automatically — they mirror your `ASSETS/` tree to store metadata and thumbnails.
+subfolders. Everything in `cache/` is created and maintained automatically —
+`JSON/` and `PREVIEWS/` mirror your `ASSETS/` tree to store metadata and
+thumbnails. (Libraries from older versions, with `JSON/` and `PREVIEWS/` next to
+`ASSETS/`, are moved into `cache/` automatically the first time they are opened.)
 
 A **"material"** is simply a folder that contains the image maps of one surface
 (e.g. `Rock_Mossy/` with `..._albedo.png`, `..._normal.png`, `..._roughness.png`).
@@ -250,11 +253,12 @@ This is **optional** — the app works fully without Houdini.
 |---|---|
 | **App settings** (drive, theme, window size, saved layout) | `~/.moseng_backpack/settings.json` |
 | **Your assets** | `<DRIVE>:/BACKPACK/ASSETS/` |
-| **Tags / ratings / notes** | `<DRIVE>:/BACKPACK/JSON/` (auto-managed) |
-| **Thumbnails** | `<DRIVE>:/BACKPACK/PREVIEWS/` (auto-managed) |
+| **Tags / ratings / notes** | `<DRIVE>:/BACKPACK/cache/JSON/` (auto-managed) |
+| **Thumbnails** | `<DRIVE>:/BACKPACK/cache/PREVIEWS/` (auto-managed) |
+| **Project tags / thumbnails** | `<project>/cache/JSON/`, `<project>/cache/PREVIEWS/` |
 
 (`~` means your user home folder, e.g. `C:\Users\YourName` on Windows.)
-Deleting the `PREVIEWS/` folder is safe — thumbnails are regenerated on the next
+Deleting the `cache/PREVIEWS/` folder is safe — thumbnails are regenerated on the next
 Refresh.
 
 ---
@@ -453,13 +457,15 @@ python main.py
 │   │   └── Foliages/
 │   └── Quixel/             ← (선택) Quixel / Megascans 다운로드
 │
-├── JSON/                   ← 태그·별점·메모 (자동 관리 — 수정 금지)
-└── PREVIEWS/               ← 썸네일 캐시      (자동 관리 — 수정 금지)
+└── cache/                  ← 앱 데이터 (자동 관리 — 수정 금지)
+    ├── JSON/               ← 태그·별점·메모
+    └── PREVIEWS/           ← 썸네일 캐시
 ```
 
 **직접 다루는 건 `ASSETS/`뿐입니다.** 텍스처와 모델을 알맞은 하위 폴더에 넣으세요.
-`JSON/`과 `PREVIEWS/`는 `ASSETS/` 구조를 따라 메타데이터·썸네일을 저장하기 위해
-자동으로 생성·관리됩니다.
+`cache/` 안의 `JSON/`과 `PREVIEWS/`는 `ASSETS/` 구조를 따라 메타데이터·썸네일을
+저장하기 위해 자동으로 생성·관리됩니다. (`ASSETS/` 옆에 `JSON/`·`PREVIEWS/`가 있는 예전
+라이브러리는 처음 열 때 자동으로 `cache/` 안으로 옮겨집니다.)
 
 **"머티리얼"**은 한 표면의 이미지 맵들이 담긴 폴더입니다(예: `Rock_Mossy/` 안에
 `..._albedo.png`, `..._normal.png`, `..._roughness.png`). 파일명에서 맵 종류를
@@ -566,10 +572,11 @@ python main.py
 |---|---|
 | **앱 설정**(드라이브, 테마, 창 크기, 레이아웃) | `~/.moseng_backpack/settings.json` |
 | **에셋** | `<드라이브>:/BACKPACK/ASSETS/` |
-| **태그·별점·메모** | `<드라이브>:/BACKPACK/JSON/` (자동 관리) |
-| **썸네일** | `<드라이브>:/BACKPACK/PREVIEWS/` (자동 관리) |
+| **태그·별점·메모** | `<드라이브>:/BACKPACK/cache/JSON/` (자동 관리) |
+| **썸네일** | `<드라이브>:/BACKPACK/cache/PREVIEWS/` (자동 관리) |
+| **프로젝트 태그·썸네일** | `<프로젝트>/cache/JSON/`, `<프로젝트>/cache/PREVIEWS/` |
 
-(`~`는 사용자 홈 폴더입니다. 예: Windows의 `C:\Users\사용자이름`.) `PREVIEWS/` 폴더는
+(`~`는 사용자 홈 폴더입니다. 예: Windows의 `C:\Users\사용자이름`.) `cache/PREVIEWS/` 폴더는
 지워도 안전합니다 — 다음 Refresh 때 다시 생성됩니다.
 
 ---

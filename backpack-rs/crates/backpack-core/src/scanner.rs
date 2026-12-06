@@ -20,7 +20,7 @@ use crate::patterns;
 use crate::preview;
 use crate::pyfs::{self, Entry};
 use crate::resolution::strip_resolution_suffix;
-use crate::root::{ASSETS_DIR_NAME, JSON_DIR_NAME, PREVIEWS_DIR_NAME};
+use crate::root::{self, ASSETS_DIR_NAME, JSON_DIR_NAME, PREVIEWS_DIR_NAME};
 
 pub const TEXTURE_EXTS: &[&str] = &[".png", ".jpg", ".jpeg", ".tif", ".tiff", ".tga", ".bmp", ".exr", ".tx"];
 pub const HDRI_EXTS: &[&str] = &[".hdr", ".exr"];
@@ -227,11 +227,16 @@ struct FolderCaches {
     prev_dir: PathBuf,
 }
 
-fn folder_caches(folder: &Path, backpack_root: &Path) -> FolderCaches {
-    let assets_root = backpack_root.join(ASSETS_DIR_NAME);
-    let rel = pyfs::strip_prefix_ci(folder, &assets_root).unwrap_or_else(|| PathBuf::from(pyfs::file_name(folder)));
-    let json_dir = backpack_root.join(JSON_DIR_NAME).join(&rel);
-    let prev_dir = backpack_root.join(PREVIEWS_DIR_NAME).join(&rel);
+/// The sidecar and preview folders mirroring `folder`: in the library's or
+/// the open project's `cache/` (`scan_root` is the library root, or the
+/// project root for project scans).
+fn folder_caches(folder: &Path, scan_root: &Path) -> FolderCaches {
+    let project = root::project_root();
+    let (base, data) = root::store_for(folder, Some(scan_root), project.as_deref())
+        .unwrap_or_else(|| (scan_root.join(ASSETS_DIR_NAME), scan_root.to_path_buf()));
+    let rel = pyfs::strip_prefix_ci(folder, &base).unwrap_or_else(|| PathBuf::from(pyfs::file_name(folder)));
+    let json_dir = root::json_root(&data).join(&rel);
+    let prev_dir = root::previews_root(&data).join(&rel);
     FolderCaches {
         json_names: pyfs::read_dir_names(&json_dir),
         prev_names: pyfs::read_dir_names(&prev_dir),
@@ -718,7 +723,7 @@ pub fn sync_json_files(
 fn remove_orphaned_sidecars(backpack_root: &Path, folder: &Path) -> usize {
     let assets_root = backpack_root.join(ASSETS_DIR_NAME);
     let rel = pyfs::strip_prefix_ci(folder, &assets_root).unwrap_or_else(|| PathBuf::from(pyfs::file_name(folder)));
-    let json_dir = backpack_root.join(JSON_DIR_NAME).join(rel);
+    let json_dir = root::json_root(backpack_root).join(rel);
     if !json_dir.exists() {
         return 0;
     }

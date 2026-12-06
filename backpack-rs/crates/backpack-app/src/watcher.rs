@@ -4,9 +4,10 @@
 //!
 //! Python watched the folder and its direct sub-folders; here each folder is
 //! watched recursively (one OS handle on Windows), because library folders
-//! are scanned recursively. The app's own bookkeeping — `JSON/` sidecars,
-//! `PREVIEWS/`, `.index/`, and hidden entries such as `.preview/`,
-//! `.json/` or `.backpack_tags.json` — never triggers a reload.
+//! are scanned recursively. The app's own bookkeeping — anything in a
+//! library's or project's `cache/` (sidecars, previews, the index, version
+//! notes) and hidden entries such as the legacy `.preview/` / `.json/` —
+//! never triggers a reload.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
@@ -27,7 +28,7 @@ pub struct FolderWatcher {
 
 /// A change below `path` that the Explorer should pick up.
 fn relevant(path: &Path, watched: &[PathBuf], ignored: &[PathBuf]) -> bool {
-    if ignored.iter().any(|i| pyfs::strip_prefix_ci(path, i).is_some()) {
+    if ignored.iter().any(|i| pyfs::strip_prefix_ci(path, i).is_some()) || backpack_core::root::is_app_data(path) {
         return false;
     }
     let Some(rel) = watched.iter().find_map(|w| pyfs::strip_prefix_ci(path, w)) else { return false };
@@ -109,15 +110,18 @@ mod tests {
     #[test]
     fn bookkeeping_and_hidden_entries_are_ignored() {
         let watched = vec![PathBuf::from(r"D:\BACKPACK")];
-        let ignored = vec![PathBuf::from(r"D:\BACKPACK\JSON"), PathBuf::from(r"D:\BACKPACK\PREVIEWS")];
+        let ignored = vec![PathBuf::from(r"D:\BACKPACK\cache")];
         let ok = |p: &str| relevant(Path::new(p), &watched, &ignored);
         assert!(ok(r"D:\BACKPACK\ASSETS\Materials\Rock\rock_albedo.png"));
         assert!(ok(r"d:\backpack\assets\new folder"));
-        assert!(!ok(r"D:\BACKPACK\JSON\ASSETS\Materials\Rock\Rock.json"));
-        assert!(!ok(r"D:\BACKPACK\PREVIEWS\ASSETS\a.jpeg"));
+        assert!(!ok(r"D:\BACKPACK\cache\JSON\Materials\Rock\Rock.json"));
+        assert!(!ok(r"D:\BACKPACK\cache\PREVIEWS\Materials\a.jpeg"));
         assert!(!ok(r"D:\BACKPACK\.backpack_tags.json"));
+        // Some other cache/ (a project's): the app's entries only.
+        assert!(!ok(r"D:\BACKPACK\ASSETS\cache\PREVIEWS\a.jpeg"));
+        assert!(ok(r"D:\BACKPACK\ASSETS\cache\sim.0001.bgeo.sc"));
         assert!(!ok(r"D:\BACKPACK\ASSETS\Rock\.preview\rock_preview.jpg"));
-        assert!(!ok(r"D:\BACKPACK\.index\library.db-journal"));
+        assert!(!ok(r"D:\BACKPACK\cache\.index\library.db-journal"));
         assert!(!ok(r"E:\Elsewhere\file.png"));
     }
 

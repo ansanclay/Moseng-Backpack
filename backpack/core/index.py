@@ -1,6 +1,6 @@
 """SQLite scan-result index — makes repeat scans of a large library near-instant.
 
-DB location: BACKPACK/.index/library.db   (delete = safe; rebuilt on next scan)
+DB location: BACKPACK/cache/.index/library.db   (delete = safe; rebuilt on next scan)
 
 Tables
 ------
@@ -64,7 +64,8 @@ def _assets_root(backpack_root: Path) -> Path:
 
 
 def index_db_path(backpack_root: Path) -> Path:
-    return backpack_root / INDEX_DIR_NAME / DB_NAME
+    from backpack.core import layout
+    return layout.cache_dir(backpack_root) / INDEX_DIR_NAME / DB_NAME
 
 
 def has_index(backpack_root: Path) -> bool:

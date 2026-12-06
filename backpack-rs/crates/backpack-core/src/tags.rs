@@ -1,4 +1,4 @@
-//! Global tag registry (`BACKPACK/.backpack_tags.json`) — port of
+//! Global tag registry (`BACKPACK/cache/.backpack_tags.json`) — port of
 //! `backpack/core/tag_registry.py`.
 
 use std::fs;
@@ -27,7 +27,7 @@ pub struct TagInfo {
 pub type TagRegistry = IndexMap<String, TagInfo>;
 
 pub fn registry_path(backpack_root: &Path) -> PathBuf {
-    backpack_root.join(".backpack_tags.json")
+    crate::root::cache_dir(backpack_root).join(crate::root::TAGS_FILE)
 }
 
 pub fn load_tag_registry(backpack_root: &Path) -> TagRegistry {
@@ -51,7 +51,11 @@ pub fn save_tag_registry(backpack_root: &Path, registry: &TagRegistry) -> io::Re
     struct File<'a> {
         tags: &'a TagRegistry,
     }
-    pyjson::write_text(&registry_path(backpack_root), &pyjson::dumps(&File { tags: registry }, false))
+    let path = registry_path(backpack_root);
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    pyjson::write_text(&path, &pyjson::dumps(&File { tags: registry }, false))
 }
 
 fn set_head(backpack_root: &Path, info: &mut TagInfo, head: &Path, clear_missing_preview: bool) {

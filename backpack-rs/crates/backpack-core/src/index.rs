@@ -20,7 +20,7 @@ use crate::meta::{AssetMeta, MaterialMeta};
 use crate::pyfs::{self, norm_str};
 use crate::scanner::{self, SCAN_SKIP_DIRS, ScanResult, ScannedAsset, ScannedMaterial};
 
-pub const INDEX_DIR_NAME: &str = ".index";
+pub use crate::root::INDEX_DIR_NAME;
 pub const DB_NAME: &str = "library.db";
 const SCHEMA_VERSION: &str = "1";
 const LOOSE_SECTIONS: &[(&str, &str)] = &[("Textures", "texture"), ("Gobo", "gobo"), ("Other", "other")];
@@ -93,7 +93,7 @@ fn assets_root(backpack_root: &Path) -> PathBuf {
 }
 
 pub fn index_db_path(backpack_root: &Path) -> PathBuf {
-    backpack_root.join(INDEX_DIR_NAME).join(DB_NAME)
+    crate::root::cache_dir(backpack_root).join(INDEX_DIR_NAME).join(DB_NAME)
 }
 
 pub fn has_index(backpack_root: &Path) -> bool {

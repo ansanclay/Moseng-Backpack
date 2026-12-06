@@ -12,7 +12,9 @@ from typing import Optional
 # module only for the path helpers, so this keeps PIL off the startup path.
 
 PREVIEW_SIZE = (512, 512)
-PREVIEWS_DIR_NAME = "PREVIEWS"
+from backpack.core import layout
+
+PREVIEWS_DIR_NAME = layout.PREVIEWS_DIR_NAME
 _IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".tif", ".tiff", ".tga", ".bmp", ".exr", ".hdr"}
 
 # Module-level root — set once at startup via set_backpack_root()
@@ -25,14 +27,11 @@ def set_backpack_root(root: Path) -> None:
 
 
 def preview_dir_for(folder: Path) -> Path:
-    """Return the PREVIEWS directory path that mirrors a given asset folder."""
-    if _backpack_root:
-        assets_root = _backpack_root / "ASSETS"
-        try:
-            rel = folder.relative_to(assets_root)
-            return _backpack_root / PREVIEWS_DIR_NAME / rel
-        except ValueError:
-            pass
+    """Return the cache/PREVIEWS directory path that mirrors a given folder."""
+    found = layout.store_rel(folder, _backpack_root)
+    if found:
+        data, rel = found
+        return layout.previews_root(data) / rel
     # Fallback: legacy in-folder .preview/ subdir
     return folder / ".preview"
 
@@ -40,15 +39,13 @@ def preview_dir_for(folder: Path) -> Path:
 def preview_path_for(filepath: Path) -> Path:
     """Return the cached preview path for an image file.
 
-    Saved as .jpeg in BACKPACK/PREVIEWS/ mirroring the ASSETS tree.
+    Saved as .jpeg in <library or project>/cache/PREVIEWS/, mirroring the
+    ASSETS tree (or the project).
     """
-    if _backpack_root:
-        assets_root = _backpack_root / "ASSETS"
-        try:
-            rel = filepath.relative_to(assets_root)
-            return _backpack_root / PREVIEWS_DIR_NAME / rel.parent / f"{filepath.stem}.jpeg"
-        except ValueError:
-            pass
+    found = layout.store_rel(filepath, _backpack_root)
+    if found:
+        data, rel = found
+        return layout.previews_root(data) / rel.parent / f"{filepath.stem}.jpeg"
     # Fallback: legacy in-folder .preview/ subdir
     return filepath.parent / ".preview" / f"{filepath.stem}_preview.jpg"
 
@@ -231,9 +228,9 @@ def sync_previews(
 
 
 def clean_orphaned_previews(backpack_root: Path) -> int:
-    """Remove preview files in BACKPACK/PREVIEWS/ whose source no longer exists."""
+    """Remove preview files in BACKPACK/cache/PREVIEWS/ whose source no longer exists."""
     removed = 0
-    previews_root = backpack_root / PREVIEWS_DIR_NAME
+    previews_root = layout.previews_root(backpack_root)
     assets_root   = backpack_root / "ASSETS"
 
     if not previews_root.exists():
