@@ -33,4 +33,8 @@ pub enum Event {
     TagsChanged,
     /// Panel wiring changed: edges added / removed, an instance closed.
     WiringChanged,
+    /// The open project's pipeline was (re)scanned (`host.pipe.scan`).
+    PipelineScanned,
+    /// A Project Browser picked something to play (`host.pipe.picks[key]`).
+    MediaPicked(String),
 }

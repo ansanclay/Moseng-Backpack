@@ -13,6 +13,7 @@ mod icons;
 mod instance;
 mod logging;
 mod node_overlay;
+mod pipe;
 mod platform;
 mod quick_open;
 mod settings_ui;

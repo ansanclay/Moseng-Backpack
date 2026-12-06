@@ -264,6 +264,8 @@ pub struct Host {
     pub job: Option<Job>,
     /// Set by panels that want the Settings window opened.
     pub request_settings: bool,
+    /// The open project's pipeline (shots, scene versions, outputs).
+    pub pipe: crate::pipe::Pipeline,
     events: Vec<Event>,
     scan_gen: u64,
     scan_tx: Sender<ScanMsg>,
@@ -297,6 +299,7 @@ impl Host {
             notice: None,
             job: None,
             request_settings: false,
+            pipe: crate::pipe::Pipeline::default(),
             events: Vec::new(),
             scan_gen: 0,
             scan_tx,
@@ -536,6 +539,7 @@ impl Host {
             let project = PathBuf::from(&self.settings.project_root);
             self.project = Some(folder_model::build_project_tree(&project));
             root::set_project_root(Some(project.clone()));
+            self.pipe.open(Some(&project), &self.ctx);
             self.project_root = Some(project);
         }
     }
@@ -595,6 +599,7 @@ impl Host {
         self.project = Some(folder_model::build_project_tree(&path));
         self.settings.project_root = path.to_string_lossy().into_owned();
         root::set_project_root(Some(path.clone()));
+        self.pipe.open(Some(&path), &self.ctx);
         self.project_root = Some(path);
         let _ = self.settings.save();
         self.status = format!("Project: {}", self.settings.project_root);
@@ -611,6 +616,7 @@ impl Host {
     pub fn close_project(&mut self) {
         self.project = None;
         root::set_project_root(None);
+        self.pipe.open(None, &self.ctx);
         self.project_root = None;
         self.settings.project_root.clear();
         let _ = self.settings.save();
@@ -835,6 +841,9 @@ impl Host {
             let shown = self.panes.get(&exp).map_or(0, |p| p.view.len());
             self.status = format!("{}  —  {shown} item(s)", self.breadcrumb(&exp));
             self.emit(Event::ScanFinished(exp));
+        }
+        if self.pipe.poll() {
+            self.emit(Event::PipelineScanned);
         }
         if self.job.as_ref().is_some_and(|j| j.handle.is_finished()) {
             let job = self.job.take().expect("checked above");

@@ -49,6 +49,15 @@ pub enum Icon {
     Copy,
     /// Arrow out of a box: open.
     Open,
+    /// A shot: a film frame.
+    Film,
+    Play,
+    Pause,
+    /// Previous / next frame.
+    StepBack,
+    StepForward,
+    /// Two images side by side.
+    Compare,
 }
 
 /// The icon a library folder gets, by its name on disk.
@@ -264,6 +273,33 @@ pub fn paint(painter: &Painter, icon: Icon, center: Pos2, size: f32, color: Colo
             line(&[(7.0, 3.4), (3.0, 3.4), (3.0, 13.0), (12.6, 13.0), (12.6, 9.0)]);
             line(&[(9.6, 2.6), (13.4, 2.6), (13.4, 6.4)]);
             line(&[(13.4, 2.6), (7.6, 8.4)]);
+        }
+        Icon::Film => {
+            closed(&[(2.0, 3.0), (14.0, 3.0), (14.0, 13.0), (2.0, 13.0)]);
+            line(&[(4.8, 3.0), (4.8, 13.0)]);
+            line(&[(11.2, 3.0), (11.2, 13.0)]);
+            line(&[(2.0, 8.0), (4.8, 8.0)]);
+            line(&[(11.2, 8.0), (14.0, 8.0)]);
+        }
+        Icon::Play => {
+            painter.add(Shape::convex_polygon(vec![p(4.5, 2.8), p(13.0, 8.0), p(4.5, 13.2)], color, Stroke::NONE));
+        }
+        Icon::Pause => {
+            for x in [4.2, 9.4] {
+                painter.rect_filled(egui::Rect::from_min_max(p(x, 3.0), p(x + 2.6, 13.0)), 0.8 * s, color);
+            }
+        }
+        Icon::StepBack => {
+            line(&[(4.0, 3.5), (4.0, 12.5)]);
+            painter.add(Shape::convex_polygon(vec![p(12.5, 3.5), p(12.5, 12.5), p(5.5, 8.0)], color, Stroke::NONE));
+        }
+        Icon::StepForward => {
+            line(&[(12.0, 3.5), (12.0, 12.5)]);
+            painter.add(Shape::convex_polygon(vec![p(3.5, 3.5), p(10.5, 8.0), p(3.5, 12.5)], color, Stroke::NONE));
+        }
+        Icon::Compare => {
+            closed(&[(2.0, 3.0), (14.0, 3.0), (14.0, 13.0), (2.0, 13.0)]);
+            line(&[(8.0, 1.6), (8.0, 14.4)]);
         }
     }
 }

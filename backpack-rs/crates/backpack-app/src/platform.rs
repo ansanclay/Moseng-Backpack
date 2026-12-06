@@ -92,6 +92,35 @@ pub fn local_hms() -> String {
     format!("{:02}:{:02}:{:02}", secs / 3600 % 24, secs / 60 % 60, secs % 60)
 }
 
+/// Seconds since 1970 (UTC) as local `YYYY-MM-DD HH:MM`.
+#[cfg(windows)]
+pub fn local_datetime(epoch: f64) -> String {
+    use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
+    use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
+    if epoch <= 0.0 {
+        return String::new();
+    }
+    // FILETIME counts 100 ns ticks since 1601.
+    let ticks = ((epoch + 11_644_473_600.0) * 10_000_000.0) as u64;
+    let ft = FILETIME { dwLowDateTime: ticks as u32, dwHighDateTime: (ticks >> 32) as u32 };
+    // SAFETY: both calls only write the SYSTEMTIMEs they are given.
+    unsafe {
+        let mut utc: SYSTEMTIME = std::mem::zeroed();
+        let mut local: SYSTEMTIME = std::mem::zeroed();
+        if FileTimeToSystemTime(&ft, &mut utc) == 0
+            || SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut local) == 0
+        {
+            return String::new();
+        }
+        format!("{:04}-{:02}-{:02} {:02}:{:02}", local.wYear, local.wMonth, local.wDay, local.wHour, local.wMinute)
+    }
+}
+
+#[cfg(not(windows))]
+pub fn local_datetime(epoch: f64) -> String {
+    format!("{epoch:.0}")
+}
+
 /// Move files and folders to the Recycle Bin in one undoable operation.
 /// On a drive without a Recycle Bin, Windows asks before deleting for good.
 #[cfg(windows)]

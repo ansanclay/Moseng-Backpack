@@ -396,7 +396,12 @@ impl TabViewer for Viewer<'_> {
     }
 
     fn scroll_bars(&self, tab: &Tab) -> [bool; 2] {
-        if wiring::kind_of(tab.key()) == "explorer" { [false, false] } else { [false, true] }
+        // These lay out (and scroll) their own columns / image.
+        if matches!(wiring::kind_of(tab.key()), "explorer" | "pipeline" | "player") {
+            [false, false]
+        } else {
+            [false, true]
+        }
     }
 }
 

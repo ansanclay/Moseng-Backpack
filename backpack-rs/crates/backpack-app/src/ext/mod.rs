@@ -6,6 +6,8 @@ pub mod houdini;
 pub mod importer;
 pub mod inspector;
 pub mod library;
+pub mod pipeline;
+pub mod player;
 pub mod projects;
 pub mod seqnamer;
 pub mod synapse;

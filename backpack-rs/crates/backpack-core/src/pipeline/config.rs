@@ -23,7 +23,8 @@ use crate::root;
 const SCENE_NAMES: &[&str] = &["work", "scenes", "scene", "02_Scenes", "hip"];
 const ASSET_NAMES: &[&str] = &["asset", "assets", "01_Assets"];
 const CACHE_NAMES: &[&str] = &["bake", "geo", "cache", "caches", "vdb", "sim", "rsProxy", "03_Caches", "06_Exports"];
-const RENDER_NAMES: &[&str] = &["render", "renders", "output", "04_Renders", "playblast", "flipbook", "comp"];
+/// (Not `comp`: that is usually a department, holding Nuke scenes.)
+const RENDER_NAMES: &[&str] = &["render", "renders", "output", "04_Renders", "playblast", "flipbook"];
 const REFERENCE_NAMES: &[&str] = &["ref", "refs", "reference", "references", "05_References"];
 
 pub const DEFAULT_DEPARTMENTS: &[&str] = &["Layout", "Anim", "FX", "Lighting", "Comp"];

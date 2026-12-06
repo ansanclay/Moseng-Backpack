@@ -182,6 +182,18 @@ fn file_sets(dir: &Path, exts: &[&str]) -> Vec<FileSet> {
     out
 }
 
+/// The image sequence (or single image / movie) `file` belongs to.
+pub fn sequence_of(file: &Path) -> Option<FileSet> {
+    let dir = file.parent()?;
+    let name = pyfs::file_name(file);
+    let exts: Vec<&str> = IMAGE_EXTS.iter().chain(VIDEO_EXTS).copied().collect();
+    let sets = file_sets(dir, &exts);
+    match names::split_frame(&name) {
+        Some((prefix, _, ext)) => sets.into_iter().find(|s| s.is_sequence() && s.prefix == prefix && s.ext == ext),
+        None => sets.into_iter().find(|s| !s.is_sequence() && pyfs::same_path(&s.first(), file)),
+    }
+}
+
 /// Every folder under `root` (itself included), hidden ones and the app's
 /// cache left out.
 fn folders(root: &Path) -> Vec<PathBuf> {
@@ -237,7 +249,10 @@ pub fn collect(project: &Path, root: &Path, kind: OutputKind) -> Vec<Output> {
                     match kind {
                         OutputKind::Product => (where_, name.clone(), label, key, name.clone()),
                         OutputKind::Media => {
-                            layer.push(&name);
+                            // `beauty/beauty.####.exr` is just "beauty".
+                            if !layer.last().is_some_and(|l| l.eq_ignore_ascii_case(&name)) {
+                                layer.push(&name);
+                            }
                             (where_, String::new(), label, key, layer.join("/"))
                         }
                     }
@@ -325,8 +340,11 @@ mod tests {
         let shot = out.iter().find(|o| o.name == "Shot01").unwrap();
         assert_eq!(shot.versions.len(), 2);
         let layers: Vec<&str> = shot.latest().layers.iter().map(|l| l.0.as_str()).collect();
-        assert_eq!(layers, vec!["beauty/beauty", "depth/depth"]);
+        assert_eq!(layers, vec!["beauty", "depth"]);
         assert!(out.iter().any(|o| o.name == "shot" && o.latest().layers[0].1.frames.len() == 3));
         assert!(out.iter().any(|o| o.name == "edit" && !o.latest().layers[0].1.is_sequence()));
+        let seq = sequence_of(&p.join("render/finalrender/shot_002.png")).unwrap();
+        assert_eq!((seq.frames.len(), seq.pad), (3, 3));
+        assert!(!sequence_of(&p.join("render/finalrender/edit.mp4")).unwrap().is_sequence());
     }
 }

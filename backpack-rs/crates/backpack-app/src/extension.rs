@@ -59,6 +59,8 @@ pub const KINDS: &[&str] = &[
     "collection",
     "synapse",
     "seqnamer",
+    "pipeline",
+    "player",
 ];
 
 /// A new instance of `kind`.
@@ -75,6 +77,8 @@ pub fn create(kind: &str, host: &Host) -> Option<Box<dyn Extension>> {
         "collection" => Box::new(ext::collection::Collection::default()),
         "synapse" => Box::new(ext::synapse::Synapse::default()),
         "seqnamer" => Box::new(ext::seqnamer::SeqNamer::default()),
+        "pipeline" => Box::new(ext::pipeline::ProjectBrowser::default()),
+        "player" => Box::new(ext::player::Player::default()),
         _ => return None,
     };
     debug_assert_eq!(ext.kind(), kind, "registry entry and extension disagree");
@@ -95,6 +99,8 @@ pub fn kind_title(kind: &str) -> &'static str {
         "collection" => "Collection",
         "synapse" => "Synapse",
         "seqnamer" => "Sequence Namer",
+        "pipeline" => "Project Browser",
+        "player" => "Media Player",
         _ => "Panel",
     }
 }
@@ -113,6 +119,8 @@ pub fn kind_icon(kind: &str) -> Icon {
         "collection" => Icon::Inbox,
         "synapse" => Icon::Graph,
         "seqnamer" => Icon::Layers,
+        "pipeline" => Icon::Film,
+        "player" => Icon::Play,
         _ => Icon::Panel,
     }
 }

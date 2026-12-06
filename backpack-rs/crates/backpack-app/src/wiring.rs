@@ -9,7 +9,8 @@
 //! * Filter              → Explorer `filter`  (tag / resolution filter)
 //! * Explorer → Inspector, 3D View, Houdini `select`, Synapse `items`,
 //!   Collection `collect`, Importer and Sequence Namer `target` (the
-//!   folder they offer)
+//!   folder they offer), Media Player `select` (an image sequence)
+//! * Project Browser     → Media Player `media` (the render picked)
 
 use serde::{Deserialize, Serialize};
 
@@ -21,6 +22,7 @@ pub enum Port {
     Items,
     Collect,
     Target,
+    Media,
 }
 
 impl Port {
@@ -32,6 +34,7 @@ impl Port {
             Port::Items => "items",
             Port::Collect => "collect",
             Port::Target => "target",
+            Port::Media => "media",
         }
     }
 }
@@ -51,6 +54,8 @@ pub const LINKS: &[(&str, &str, Port)] = &[
     ("explorer", "collection", Port::Collect),
     ("explorer", "importer", Port::Target),
     ("explorer", "seqnamer", Port::Target),
+    ("explorer", "player", Port::Select),
+    ("pipeline", "player", Port::Media),
 ];
 
 /// `"explorer#2"` → `"explorer"`.
