@@ -16,6 +16,7 @@ pub mod index;
 pub mod map_detector;
 pub mod meta;
 pub mod patterns;
+pub mod pipeline;
 pub mod preview;
 pub mod pyfs;
 pub mod pyjson;
