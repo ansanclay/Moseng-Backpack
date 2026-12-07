@@ -110,8 +110,22 @@ pub fn open_image(path: &Path) -> Option<DynamicImage> {
     reader.decode().ok()
 }
 
+/// RGB, with alpha premultiplied (transparent pixels go black instead of
+/// showing whatever colour they hold — e.g. Quixel preview PNGs).
 pub fn decode_rgb8(path: &Path) -> Option<RgbImage> {
-    Some(open_image(path)?.into_rgb8())
+    let img = open_image(path)?;
+    if !img.color().has_alpha() {
+        return Some(img.into_rgb8());
+    }
+    Some(premultiplied(&img.into_rgba8()))
+}
+
+fn premultiplied(rgba: &image::RgbaImage) -> RgbImage {
+    RgbImage::from_fn(rgba.width(), rgba.height(), |x, y| {
+        let [r, g, b, a] = rgba.get_pixel(x, y).0;
+        let m = |c: u8| ((c as u16 * a as u16 + 127) / 255) as u8;
+        image::Rgb([m(r), m(g), m(b)])
+    })
 }
 
 /// Reinhard tone-map + gamma 2.2, as `image_utils._generate_hdr_thumbnail`.
@@ -332,6 +346,21 @@ pub fn clean_orphaned_previews(backpack_root: &Path) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn alpha_is_premultiplied() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.png");
+        let mut img = image::RgbaImage::new(3, 1);
+        img.put_pixel(0, 0, image::Rgba([200, 100, 50, 255]));
+        img.put_pixel(1, 0, image::Rgba([200, 100, 50, 0]));
+        img.put_pixel(2, 0, image::Rgba([200, 100, 50, 128]));
+        img.save(&path).unwrap();
+        let rgb = decode_rgb8(&path).unwrap();
+        assert_eq!(rgb.get_pixel(0, 0).0, [200, 100, 50]);
+        assert_eq!(rgb.get_pixel(1, 0).0, [0, 0, 0]);
+        assert_eq!(rgb.get_pixel(2, 0).0, [100, 50, 25]);
+    }
 
     #[test]
     fn thumbnail_size_matches_pil() {
