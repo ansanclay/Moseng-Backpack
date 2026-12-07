@@ -267,6 +267,7 @@ impl Houdini {
                 .inner;
             let r = if online { r } else { r.on_disabled_hover_text(OFFLINE_HELP) };
             if r.clicked() {
+                let payload = houdini::with_library(payload, host.root.as_deref());
                 let payload = if is_material {
                     houdini::with_context(payload, host.hou.context, host.hou.renderer)
                 } else {

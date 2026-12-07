@@ -215,6 +215,15 @@ pub fn with_context(mut payload: Value, context: Context, renderer: Renderer) ->
     payload
 }
 
+/// Tell Houdini where the library is: it links paths inside it through
+/// `$BACKPACK` (a scene variable saved with the hip file).
+pub fn with_library(mut payload: Value, library: Option<&Path>) -> Value {
+    if let (Some(root), Some(obj)) = (library, payload.as_object_mut()) {
+        obj.insert("library".into(), json!(houdini_path(root)));
+    }
+    payload
+}
+
 /// Houdini paths use forward slashes.
 pub fn houdini_path(path: &Path) -> String {
     resolved(path).replace('\\', "/")
@@ -300,6 +309,9 @@ mod tests {
         assert_eq!(m["renderer"].as_str(), Some("karma"));
         let m = with_context(material_payload("Rock", &IndexMap::new(), ""), Context::Obj, Renderer::Karma);
         assert!(m.get("context").is_none() && m.get("renderer").is_none());
+        let m = with_library(material_payload("Rock", &IndexMap::new(), ""), Some(Path::new(r"M:\BACKPACK")));
+        assert_eq!(m["library"].as_str(), Some("M:/BACKPACK"));
+        assert!(with_library(m.clone(), None)["library"] == m["library"]);
         assert_eq!(save_scene_payload("D:/a.hip")["action"], "save_scene");
     }
 

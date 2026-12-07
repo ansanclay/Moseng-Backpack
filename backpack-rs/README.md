@@ -235,7 +235,9 @@ Karma (Karma Material Builder), MaterialX (MaterialX Builder) or Arnold
 (Arnold Material Builder) — inside the Material Library LOP the user has
 active (the one open in the Network Editor, else the selected one, else the
 only one in `/stage`); no library is created, and Houdini answers with an
-error when none is active or the renderer is not installed.
+error when none is active or the renderer is not installed. Material and
+texture sends carry the library root, so files inside it are linked as
+`$BACKPACK/…` (a scene variable saved with the hip file).
 
 ## Look
 
@@ -446,7 +448,8 @@ Moseng Backpack을 Rust로 다시 만든 버전입니다. **Explorer가 호스�
 * **Houdini 연동(프로토콜 2, Backpack for Houdini의 `pipeline` 브랜치)**: Houdini에 열린 씬을 인식해 다음
   버전으로 저장하고, 버전을 Houdini에서 열고, 캐시를 `/obj` 또는 **Solaris `/stage`**(Reference·Volume·
   SOP Create LOP)로 가져오며, 머티리얼을 Houdini에서 활성화된 Material Library LOP에
-  렌더러별(Redshift·Karma·MaterialX·Arnold)로 만들 수 있습니다.
+  렌더러별(Redshift·Karma·MaterialX·Arnold)로 만들 수 있습니다. 라이브러리 텍스처 경로는 `$BACKPACK/…`로
+  연결됩니다(hip 파일에 저장되는 씬 변수).
 * **Sequence Namer**: PNG·EXR 시퀀스(몇 장~수천 장)와 그 폴더의 이름을 한 번에 바꿉니다. 폴더를 고르면
   이름 조각이 칩으로 나오고, 칩을 눌러 지우면 모든 프레임에서 그 부분이 빠집니다
   (`261109_Sequence_in_fin_00123` → `Sequence_in_00123`). 찾기 → 바꾸기도 됩니다. 프레임 번호와 확장자는
