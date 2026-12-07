@@ -1,4 +1,4 @@
-# Moseng Backpack
+# Moseng's Backpack
 
 **EN** | [한국어](#한국어)
 
@@ -7,10 +7,10 @@ textures, materials, and 3D files" — one window where you browse everything yo
 own, tag and rate it, preview it, and send it straight into Houdini.
 
 Built with **Python + PySide6**. Optionally talks to
-**[Backpack for Houdini](https://github.com/ansanclay/Backpack-for-Houdini)** to
+**[Moseng's Hassan](https://github.com/ansanclay/Backpack-for-Houdini)** to
 drop materials straight into a Redshift network.
 
-![Moseng Backpack UI](backpack/ui/resources/logo.png)
+![Moseng's Backpack UI](backpack/ui/resources/logo.png)
 
 ---
 
@@ -37,7 +37,7 @@ drop materials straight into a Redshift network.
 If you do 3D work, your textures and models pile up across dozens of folders and
 drives. Finding "that one mossy rock material" later is painful.
 
-**Moseng Backpack points at one folder on a drive and turns it into a searchable,
+**Moseng's Backpack points at one folder on a drive and turns it into a searchable,
 visual library.** You get:
 
 - **Thumbnails** for every texture, material, and model — no more guessing from
@@ -236,9 +236,9 @@ side), and each instance works independently.
 
 This is **optional** — the app works fully without Houdini.
 
-1. Install **[Backpack for Houdini](https://github.com/ansanclay/Backpack-for-Houdini)**
+1. Install **[Moseng's Hassan](https://github.com/ansanclay/Backpack-for-Houdini)**
    and press **Start** on its shelf inside Houdini.
-2. In Moseng Backpack's **Inspector**, the status dot turns **green** when it
+2. In Moseng's Backpack's **Inspector**, the status dot turns **green** when it
    detects Houdini listening on `localhost:29700`.
 3. With a material or texture selected, use:
    - **⬡ Build RS Material** — builds a complete Redshift OpenPBR network in `/mat`.
@@ -270,7 +270,7 @@ Refresh.
 - **`python -m backpack` fails.** That command isn't supported. Use `python main.py`.
 - **Thumbnails are slow the first time.** They're generated on first view and
   cached afterward; later visits are instant. Press **Refresh** to pre-build them.
-- **The Houdini dot stays grey.** Houdini (with Backpack for Houdini started) isn't
+- **The Houdini dot stays grey.** Houdini (with Moseng's Hassan started) isn't
   running, or it's listening on a different port than `29700`.
 - **`Backpack.bat` doesn't start.** It has a machine-specific Python path — edit it
   to point at your `pythonw.exe`, or just run `python main.py`.
@@ -307,7 +307,7 @@ backpack/
     node_overlay.py         # Panel Editor overlay (Tab)
     splash.py               # Startup splash screen
     win_titlebar.py         # Windows caption tint (legacy; window is now frameless)
-    houdini_bridge.py       # TCP client → Backpack for Houdini (port 29700)
+    houdini_bridge.py       # TCP client → Moseng's Hassan (port 29700)
     theme.py                # Color tokens → Qt stylesheet
     panels/                 # Panel wrappers (base, asset grid, collection)
     delegates/              # Thumbnail card/row painter (+ OS file-type icons)
@@ -337,10 +337,10 @@ MIT
 태그·별점을 매기고, 미리 보고, Houdini로 바로 보낼 수 있습니다.
 
 **Python + PySide6**로 제작되었고, 선택적으로
-**[Backpack for Houdini](https://github.com/ansanclay/Backpack-for-Houdini)**와
+**[Moseng's Hassan](https://github.com/ansanclay/Backpack-for-Houdini)**와
 연동해 Redshift 네트워크로 머티리얼을 바로 보낼 수 있습니다.
 
-![Moseng Backpack UI](backpack/ui/resources/logo.png)
+![Moseng's Backpack UI](backpack/ui/resources/logo.png)
 
 ---
 
@@ -367,7 +367,7 @@ MIT
 3D 작업을 하다 보면 텍스처와 모델이 여러 폴더·드라이브에 흩어집니다. 나중에 "그
 이끼 낀 바위 머티리얼"을 다시 찾기가 정말 번거롭죠.
 
-**Moseng Backpack은 드라이브의 폴더 하나를 가리켜, 검색 가능한 시각적 라이브러리로
+**Moseng's Backpack은 드라이브의 폴더 하나를 가리켜, 검색 가능한 시각적 라이브러리로
 바꿔 줍니다.** 제공하는 것:
 
 - 모든 텍스처·머티리얼·모델의 **썸네일** — 파일명만 보고 추측할 필요가 없습니다.
@@ -556,7 +556,7 @@ python main.py
 
 **선택 사항**입니다 — Houdini 없이도 모든 기능이 동작합니다.
 
-1. **[Backpack for Houdini](https://github.com/ansanclay/Backpack-for-Houdini)**를
+1. **[Moseng's Hassan](https://github.com/ansanclay/Backpack-for-Houdini)**를
    설치하고 Houdini 셸프에서 **Start**를 누르세요.
 2. **Inspector**의 상태 점이 `localhost:29700`에서 Houdini를 감지하면 **초록색**으로
    바뀝니다.
@@ -589,7 +589,7 @@ python main.py
   쓰세요.
 - **처음엔 썸네일이 느려요.** 첫 조회 때 생성되어 캐시되며, 이후엔 즉시 표시됩니다.
   **Refresh**로 미리 생성할 수 있습니다.
-- **Houdini 점이 회색에서 안 바뀌어요.** Houdini(Backpack for Houdini Start 상태)가
+- **Houdini 점이 회색에서 안 바뀌어요.** Houdini(Moseng's Hassan Start 상태)가
   실행 중이 아니거나, `29700`이 아닌 다른 포트를 쓰고 있습니다.
 - **`Backpack.bat`이 안 켜져요.** PC별 Python 경로가 박혀 있으니 내 `pythonw.exe`로
   수정하거나 `python main.py`를 쓰세요.
@@ -626,7 +626,7 @@ backpack/
     node_overlay.py         # 패널 에디터 오버레이 (Tab)
     splash.py               # 시작 스플래시 화면
     win_titlebar.py         # Windows 캡션 색 (레거시; 현재는 프레임리스)
-    houdini_bridge.py       # TCP 클라이언트 → Backpack for Houdini (포트 29700)
+    houdini_bridge.py       # TCP 클라이언트 → Moseng's Hassan (포트 29700)
     theme.py                # 색상 토큰 → Qt 스타일시트
     panels/                 # 패널 래퍼 (base, asset grid, collection)
     delegates/              # 썸네일 카드/행 페인터 (+ OS 파일 타입 아이콘)

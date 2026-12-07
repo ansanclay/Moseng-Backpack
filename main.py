@@ -1,4 +1,4 @@
-"""Moseng Backpack - 3D Asset Management System
+"""Moseng's Backpack - 3D Asset Management System
 Entry point for the application.
 """
 

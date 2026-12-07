@@ -1,4 +1,4 @@
-"""Import wizard — drag-and-drop or folder import for Moseng Backpack.
+"""Import wizard — drag-and-drop or folder import for Moseng's Backpack.
 
 Step 1  Auto-detects asset type (Material / Texture / Gobo / Other).
         Uses map_detector.group_into_materials() to discover PBR sets even

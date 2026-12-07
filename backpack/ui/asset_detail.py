@@ -1958,8 +1958,8 @@ class AssetDetailPanel(QWidget):
         QMessageBox.warning(
             self,
             "Houdini Not Found",
-            "Backpack for Houdini is not running.\n\n"
-            "In Houdini, open the Backpack shelf and press  Start Backpack.",
+            "Moseng's Hassan is not running.\n\n"
+            "In Houdini, open the Moseng's Hassan shelf and press  Start Hassan.",
         )
 
     def _reset_hou_btn(self) -> None:

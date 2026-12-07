@@ -82,7 +82,7 @@ def run():
 
 def _run():
     app = QApplication(sys.argv)
-    app.setApplicationName("Moseng Backpack")
+    app.setApplicationName("Moseng's Backpack")
     app.setOrganizationName("Moseng")
 
     # Window icon (title bar + taskbar)

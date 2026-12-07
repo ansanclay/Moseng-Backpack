@@ -1,4 +1,4 @@
-"""Moseng Backpack — Brand Colour Tokens.
+"""Moseng's Backpack — Brand Colour Tokens.
 
 Three user-configurable colours drive the entire palette:
   primary    — accent/highlight color  (amber  #C4A84A)

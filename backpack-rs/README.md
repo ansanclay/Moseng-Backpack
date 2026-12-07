@@ -1,8 +1,8 @@
-# Moseng Backpack — Rust edition (`backpack-rs`)
+# Moseng's Backpack — Rust edition (`backpack-rs`)
 
 **EN** | [한국어](#한국어)
 
-A Rust rebuild of Moseng Backpack, restructured around one idea: **the
+A Rust rebuild of Moseng's Backpack, restructured around one idea: **the
 Explorer is the host, and every other panel is an extension plugged into it.**
 It reads and writes exactly the same library files as the Python app, so both
 can be used on the same `BACKPACK` drive.
@@ -161,7 +161,7 @@ Built-in extensions:
   and sending the selected material (full RS network into `/mat`, or in
   Solaris a Redshift / Karma / MaterialX / Arnold material in the Material
   Library LOP active in Houdini) or texture (node in the active RS Material
-  Builder) to *Backpack for Houdini* on TCP 29700.
+  Builder) to *Moseng's Hassan* on TCP 29700.
 
 The shell adds **Quick-Open** (Ctrl+K or Window → Go to folder…): type part
 of a folder's path to jump there — substring matches first, then fuzzy ones —
@@ -222,7 +222,7 @@ or changes (`host.pipe`).
 * **Media** — renders and movies in the renders role folders; with version
   folders, each version's sub-folders are its layers (AOVs).
 
-**Houdini (protocol 2)** — with *Backpack for Houdini* (branch `pipeline`)
+**Houdini (protocol 2)** — with *Moseng's Hassan* (branch `pipeline`)
 running, the Houdini panel shows the scene Houdini has open; if it is a
 version of the project, *Save as v007…* has Houdini save it as the next
 version (the note is recorded when Houdini confirms); otherwise it can be
@@ -327,7 +327,7 @@ How this was verified:
   edge**, including the caps (140 / 300 of 3,180 items, 300 folders) on the
   real library;
 * Houdini payloads for the same material are identical (key order included),
-  checked against a mock *Backpack for Houdini* server;
+  checked against a mock *Moseng's Hassan* server;
 * `xcheck_downscale.py` → the same files are created with the same pixel
   sizes (TGA written as PNG, previews / untagged / too-small files skipped);
 * setting a tag head writes a registry byte-identical to Python's `set_tag_head`;
@@ -445,7 +445,7 @@ hides that container's materials. Changing it would change what both apps show.
 
 ## 한국어
 
-Moseng Backpack을 Rust로 다시 만든 버전입니다. **Explorer가 호스트이고,
+Moseng's Backpack을 Rust로 다시 만든 버전입니다. **Explorer가 호스트이고,
 나머지 패널(Library·Projects·Filter·Inspector·Importer·Synapse·Collection·Houdini)은
 모두 Explorer에 붙는 익스텐션**이라는 구조로 재구성했습니다. Python 앱과 같은 라이브러리
 파일(설정·사이드카·프리뷰·태그·인덱스)을 그대로 읽고 쓰므로 두 앱을 같은
@@ -463,7 +463,7 @@ Moseng Backpack을 Rust로 다시 만든 버전입니다. **Explorer가 호스�
   `<프로젝트>/cache/pipeline.json`에서 폴더 역할(씬·에셋·캐시·렌더·레퍼런스)을 지정합니다(저장 전에는
   프로젝트 폴더에서 추측). *다음 버전으로 저장*, 새 샷/에셋, 파일에서 새 씬 만들기를 지원합니다.
 * **Media Player**: EXR·PNG 시퀀스 재생(레이어/AOV, 버전 나란히 비교, 스크러빙, Space·←·→).
-* **Houdini 연동(프로토콜 2, Backpack for Houdini의 `pipeline` 브랜치)**: Houdini에 열린 씬을 인식해 다음
+* **Houdini 연동(프로토콜 2, Moseng's Hassan의 `pipeline` 브랜치)**: Houdini에 열린 씬을 인식해 다음
   버전으로 저장하고, 버전을 Houdini에서 열고, 캐시를 `/obj` 또는 **Solaris `/stage`**(Reference·Volume·
   SOP Create LOP)로 가져오며, 머티리얼을 Houdini에서 활성화된 Material Library LOP에
   렌더러별(Redshift·Karma·MaterialX·Arnold·Arnold MaterialX)로 만들 수 있습니다. 라이브러리 텍스처 경로는 `$BACKPACK/…`로

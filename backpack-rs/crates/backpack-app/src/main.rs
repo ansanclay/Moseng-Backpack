@@ -1,4 +1,4 @@
-//! Moseng Backpack (Rust) — an Explorer host with dockable extensions,
+//! Moseng's Backpack (Rust) — an Explorer host with dockable extensions,
 //! sharing its library data with the Python app.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -42,7 +42,7 @@ fn main() -> eframe::Result {
     let size = [settings.window_width.max(800) as f32, settings.window_height.max(500) as f32];
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Moseng Backpack")
+            .with_title("Moseng's Backpack")
             .with_inner_size(size)
             .with_min_inner_size([720.0, 420.0])
             // Custom title bar, as the Python app's frameless window.
@@ -51,5 +51,6 @@ fn main() -> eframe::Result {
             .with_icon(eframe::icon_data::from_png_bytes(ICON_PNG).unwrap_or_default()),
         ..Default::default()
     };
+    // The app id names eframe's storage folder (app.ron): keep it when the title changes.
     eframe::run_native("Moseng Backpack", options, Box::new(move |cc| Ok(Box::new(app::BackpackApp::new(cc, launch)))))
 }

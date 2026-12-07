@@ -1,4 +1,4 @@
-"""Houdini bridge — send a material to a running Backpack for Houdini session.
+"""Houdini bridge — send a material to a running Moseng's Hassan session.
 
 Wire protocol: 4-byte big-endian length prefix + UTF-8 JSON body.
 The server sends back a single response frame after receiving the payload.
@@ -16,7 +16,7 @@ TIMEOUT = 4.0    # seconds to wait for ACK
 # ─────────────────────────────────────────────────────────────────────────────
 
 def is_houdini_available() -> bool:
-    """Non-blocking probe — True if Backpack for Houdini is listening."""
+    """Non-blocking probe — True if Moseng's Hassan is listening."""
     try:
         with socket.create_connection((HOST, PORT), timeout=0.5):
             return True
@@ -29,7 +29,7 @@ def send_material(
     maps: dict[str, str],
     preview_path: str = "",
 ) -> dict:
-    """Send a material to Backpack for Houdini and return the server's response.
+    """Send a material to Moseng's Hassan and return the server's response.
 
     Parameters
     ----------

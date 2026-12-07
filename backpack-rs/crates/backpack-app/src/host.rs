@@ -266,7 +266,7 @@ pub struct Host {
     pub request_settings: bool,
     /// The open project's pipeline (shots, scene versions, outputs).
     pub pipe: crate::pipe::Pipeline,
-    /// A running Backpack for Houdini.
+    /// A running Moseng's Hassan.
     pub hou: crate::hou::HoudiniLink,
     events: Vec<Event>,
     scan_gen: u64,

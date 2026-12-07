@@ -74,7 +74,7 @@ impl Splash {
             let r = Rect::from_center_size(c - vec2(0.0, 58.0), vec2(72.0, 72.0));
             painter.image(icon.id(), r, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
         }
-        painter.text(c + vec2(0.0, 8.0), Align2::CENTER_CENTER, "Backpack", theme::serif(30.0), pal.text);
+        painter.text(c + vec2(0.0, 8.0), Align2::CENTER_CENTER, "Moseng's Backpack", theme::serif(30.0), pal.text);
         let mut job = LayoutJob::default();
         let format = TextFormat {
             font_id: theme::medium(10.5),

@@ -43,7 +43,7 @@ class StartupSplash(QWidget):
             lay.addWidget(ic)
             lay.addSpacing(18)
 
-        title = QLabel("Moseng Backpack")
+        title = QLabel("Moseng's Backpack")
         title.setAlignment(Qt.AlignCenter)
         title.setStyleSheet(
             f"color:{secondary}; font-size:22px; font-weight:700; "

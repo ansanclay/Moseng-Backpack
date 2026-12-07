@@ -1,4 +1,4 @@
-//! The link to a running "Backpack for Houdini", shared by the Houdini
+//! The link to a running "Moseng's Hassan", shared by the Houdini
 //! panel and the Project Browser.
 //!
 //! A probe thread pings every 2 s and learns what Houdini has open

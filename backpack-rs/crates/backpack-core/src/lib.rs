@@ -1,4 +1,4 @@
-//! `backpack-core` — the headless library layer of Moseng Backpack.
+//! `backpack-core` — the headless library layer of Moseng's Backpack.
 //!
 //! A data-compatible port of the Python `backpack/core` package: the same
 //! on-disk layout (`BACKPACK/ASSETS|JSON|PREVIEWS`), sidecar format, preview

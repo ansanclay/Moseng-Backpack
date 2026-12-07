@@ -732,7 +732,7 @@ impl BackpackApp {
                     ui.add(egui::Image::new((icon.id(), egui::vec2(18.0, 18.0))));
                     ui.add_space(7.0);
                 }
-                ui.label(RichText::new("Backpack").font(theme::serif(16.5)).color(pal.text));
+                ui.label(RichText::new("Moseng's Backpack").font(theme::serif(16.5)).color(pal.text));
                 ui.add_space(14.0);
                 let window = button(ui, &pal, Kind::Ghost, Some(Icon::Panel), "Window");
                 egui::Popup::menu(&window).show(|ui| self.window_menu(ui));

@@ -1,4 +1,4 @@
-//! Houdini: the bridge to a running "Backpack for Houdini" (TCP 29700).
+//! Houdini: the bridge to a running "Moseng's Hassan" (TCP 29700).
 //!
 //! * **Scene** — what Houdini has open and, when it is a scene of the open
 //!   project, which shot and version; *Save next version…* has Houdini save
@@ -28,8 +28,8 @@ use crate::theme;
 use crate::util;
 use crate::widgets::{Kind, Seg, Tone, badge, button, caption, divider, modal, modal_title, segmented, text_field};
 
-const OFFLINE_HELP: &str = "Backpack for Houdini is not running.\n\
-                            In Houdini, open the Backpack shelf and press Start Backpack.";
+const OFFLINE_HELP: &str = "Moseng's Hassan is not running.\n\
+                            In Houdini, open the Moseng's Hassan shelf and press Start Hassan.";
 
 /// Saving the open scene as a version: where to, and its comment.
 struct SaveDialog {
@@ -71,7 +71,7 @@ impl Houdini {
         let pal = host.palette;
         let Some(session) = host.hou.session().filter(|s| s.protocol >= 2) else {
             ui.label(
-                RichText::new("Update Backpack for Houdini to save scene versions from here (protocol 2).")
+                RichText::new("Update Moseng's Hassan to save scene versions from here (protocol 2).")
                     .size(11.5)
                     .color(pal.muted),
             );

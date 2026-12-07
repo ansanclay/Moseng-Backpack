@@ -25,7 +25,7 @@ pub fn address() -> SocketAddr {
     SocketAddr::from((HOST, PORT))
 }
 
-/// Quick probe: is Backpack for Houdini listening? (blocks ≤ 0.5 s)
+/// Quick probe: is Moseng's Hassan listening? (blocks ≤ 0.5 s)
 pub fn is_available() -> bool {
     is_available_at(address())
 }

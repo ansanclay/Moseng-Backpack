@@ -231,7 +231,7 @@ class MainWindow(QMainWindow):
         self.settings = settings
         self.session = LibrarySession(settings)
 
-        self.setWindowTitle("Moseng Backpack")
+        self.setWindowTitle("Moseng's Backpack")
         self.setWindowFlag(Qt.FramelessWindowHint, True)   # custom title bar
         self._frameless = True
         self._resize_cursor = None
@@ -386,7 +386,7 @@ class MainWindow(QMainWindow):
 
     def _build_top_bar(self, accent: str) -> QWidget:
         """Custom title bar (frameless window):
-        [icon] Moseng Backpack  [Window▾] [Settings] [breadcrumb] [— ▢ ✕]."""
+        [icon] Moseng's Backpack  [Window▾] [Settings] [breadcrumb] [— ▢ ✕]."""
         bar = _TitleBar(self)
         bar.setFixedHeight(34)
         lay = QHBoxLayout(bar)
@@ -399,7 +399,7 @@ class MainWindow(QMainWindow):
             icon_lbl = QLabel(bar)
             icon_lbl.setPixmap(QIcon(str(_ico)).pixmap(16, 16))
             lay.addWidget(icon_lbl)
-        title_lbl = QLabel("Moseng Backpack", bar)
+        title_lbl = QLabel("Moseng's Backpack", bar)
         title_lbl.setObjectName("titleLabel")
         lay.addWidget(title_lbl)
         lay.addSpacing(12)

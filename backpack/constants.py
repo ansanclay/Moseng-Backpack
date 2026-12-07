@@ -1,10 +1,10 @@
-"""Constants and configuration for Moseng Backpack."""
+"""Constants and configuration for Moseng's Backpack."""
 
 import re
 import random
 import colorsys
 
-APP_NAME = "Moseng Backpack"
+APP_NAME = "Moseng's Backpack"
 APP_VERSION = "0.2.0"
 DATABASE_FOLDER = "DATABASE"
 DB_FILENAME = "backpack.db"

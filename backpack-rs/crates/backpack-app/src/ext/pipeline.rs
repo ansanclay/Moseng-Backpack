@@ -626,7 +626,7 @@ impl ProjectBrowser {
                     let r = if online {
                         r.on_hover_text(tip)
                     } else {
-                        r.on_disabled_hover_text("Start Backpack for Houdini (protocol 2)")
+                        r.on_disabled_hover_text("Start Moseng's Hassan (protocol 2)")
                     };
                     if r.clicked() {
                         let path = pyfs::norm_str(&set.houdini_pattern());
