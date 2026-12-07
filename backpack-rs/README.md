@@ -240,6 +240,17 @@ error when none is active or the renderer is not installed. Material and
 texture sends carry the library root, so files inside it are linked as
 `$BACKPACK/…` (a scene variable saved with the hip file).
 
+**Quixel 3D plants** (`plant.rs`; one card per plant, see difference 26):
+selecting one shows its variations and LODs in the Houdini panel; *Build
+plant in Solaris* sends every `Var<N>` at the chosen LOD. Houdini makes
+`/stage/<Plant>` — a subnet whose `lod` parameter switches every variation
+(the billboard LOD gets the `Textures/Billboard` material), a SOP Create
+with one prototype prim per variation at `/<Plant>/protos/Var<N>` (FBX cm →
+m), a Material Library with the Atlas material for the chosen renderer
+(translucency as thin-walled subsurface) — followed by a Point Instancer
+whose prototypes are picked by the point attribute `s@variant` (`"Var3"`),
+with example points in its internal SOP.
+
 ## Look
 
 A warm, neutral dark interface (`theme.rs`, `widgets.rs`, `icons.rs`): one
@@ -413,6 +424,12 @@ and the incremental refresh 1.7×.
     `cache/versions/` — are ignored by the Python app; the project folders
     themselves are only written by the actions that say so (new shot, save /
     copy a version, new scene from file).
+26. **A folder with `Var<N>` mesh sub-folders is one 3-D asset** (a Quixel
+    3D plant: `scanner::is_variation_dir`), not a container of one asset
+    per variation plus `Textures/Atlas` and `Textures/Billboard` sets. The
+    Python app still lists those separately (a real library's Quixel
+    `3dplant` folder scans differently; the synthetic xcheck data has no
+    such folder).
 
 Kept for parity on purpose: the scanner's folder heuristics, including a quirk
 where a container is mistaken for a material when a child folder name happens
@@ -451,6 +468,9 @@ Moseng Backpack을 Rust로 다시 만든 버전입니다. **Explorer가 호스�
   SOP Create LOP)로 가져오며, 머티리얼을 Houdini에서 활성화된 Material Library LOP에
   렌더러별(Redshift·Karma·MaterialX·Arnold·Arnold MaterialX)로 만들 수 있습니다. 라이브러리 텍스처 경로는 `$BACKPACK/…`로
   연결됩니다(hip 파일에 저장되는 씬 변수).
+* **Quixel 3D 식물**: 식물 폴더 하나가 카드 하나입니다. Houdini 패널에서 LOD를 고르고 *Build plant in
+  Solaris*를 누르면 `/stage/<식물>` 서브넷(모든 Var 프로토타입, `lod` 파라미터로 전체 LOD 변경, 빌보드 LOD는
+  Billboard 머티리얼)과 `s@variant`로 프로토타입을 고르는 Point Instancer가 만들어집니다.
 * **Sequence Namer**: PNG·EXR 시퀀스(몇 장~수천 장)와 그 폴더의 이름을 한 번에 바꿉니다. 폴더를 고르면
   이름 조각이 칩으로 나오고, 칩을 눌러 지우면 모든 프레임에서 그 부분이 빠집니다
   (`261109_Sequence_in_fin_00123` → `Sequence_in_00123`). 찾기 → 바꾸기도 됩니다. 프레임 번호와 확장자는

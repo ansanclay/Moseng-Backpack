@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 
 use backpack_core::houdini::{self, Context, Renderer};
 use backpack_core::pipeline::{EntityKind, SceneGroup, VersionInfo, scenes};
+use backpack_core::plant;
 use backpack_core::pyfs;
 use egui::{Id, RichText, Ui};
 
@@ -43,6 +44,8 @@ pub struct Houdini {
     save: Option<SaveDialog>,
     /// The shot an unsaved / outside scene is saved into.
     shot: Option<String>,
+    /// LOD a Quixel plant is built at.
+    plant_lod: u32,
 }
 
 /// The scene group (and version label) of the open Houdini scene, if it is
@@ -234,6 +237,14 @@ impl Houdini {
             [one] => pane.and_then(|p| p.item(one)),
             _ => None,
         };
+        if let Some(Item::Material(m)) = item {
+            let vars = plant::variations(m);
+            if let Some(max) = plant::max_lod(&vars) {
+                let (path, name, count) = (m.path.clone(), m.name.clone(), vars.len());
+                self.plant_section(ui, host, me, &path, &name, count, max);
+                return;
+            }
+        }
         let (payload, name, detail, action) = match item {
             Some(Item::Material(m)) => {
                 let action = if host.hou.context == Context::Stage { "Build in Solaris" } else { "Build RS Material" };
@@ -298,6 +309,69 @@ impl Houdini {
                 .color(pal.muted),
             );
         }
+    }
+}
+
+impl Houdini {
+    /// A Quixel 3D plant: every variation at the chosen LOD, with its
+    /// materials and a Point Instancer, as one subnet in /stage.
+    #[allow(clippy::too_many_arguments)]
+    fn plant_section(
+        &mut self,
+        ui: &mut Ui,
+        host: &mut Host,
+        me: &str,
+        path: &Path,
+        name: &str,
+        count: usize,
+        max: u32,
+    ) {
+        let pal = host.palette;
+        let online = host.hou.online();
+        ui.add(egui::Label::new(RichText::new(name).font(theme::mono(12.5)).color(pal.text)).truncate());
+        ui.label(
+            RichText::new(format!("3D plant · {} · LOD 0–{max}", util::plural(count, "variation", "variations")))
+                .size(11.5)
+                .color(pal.muted),
+        );
+        ui.add_space(6.0);
+        self.plant_lod = self.plant_lod.min(max);
+        let labels: Vec<String> = (0..=max).map(|l| format!("LOD{l}")).collect();
+        let segs: Vec<Seg> = labels.iter().map(|l| Seg::Text(l)).collect();
+        if let Some(i) = segmented(ui, &pal, "houdini-plant-lod", &segs, Some(self.plant_lod as usize), true) {
+            self.plant_lod = i as u32;
+        }
+        ui.add_space(6.0);
+        let renderers = Renderer::ALL.map(|r| Seg::Text(r.label()));
+        let current = Renderer::ALL.iter().position(|r| *r == host.hou.renderer);
+        if let Some(i) = segmented(ui, &pal, "houdini-renderer", &renderers, current, true) {
+            host.hou.renderer = Renderer::ALL[i];
+        }
+        ui.add_space(6.0);
+        let r = ui
+            .add_enabled_ui(online && !host.hou.busy(), |ui| {
+                button(ui, &pal, Kind::Primary, Some(Icon::Send), "Build plant in Solaris")
+            })
+            .inner;
+        let r = if online { r } else { r.on_disabled_hover_text(OFFLINE_HELP) };
+        if r.clicked() {
+            // Reads the texture folders: only on the click, never per frame.
+            let payload = match host.pane_for(me).and_then(|p| p.item(path)) {
+                Some(Item::Material(m)) => houdini::plant_payload(m, self.plant_lod, host.hou.renderer),
+                _ => None,
+            };
+            if let Some(payload) = payload {
+                let payload = houdini::with_library(payload, host.root.as_deref());
+                host.hou.send(name.to_string(), payload, After::Nothing, &host.ctx.clone());
+            }
+        }
+        ui.label(
+            RichText::new(
+                "Makes /stage/<plant>: every variation as a prototype (LOD changeable on the subnet),                  its materials, and a Point Instancer picking prototypes by the point attribute s@variant.",
+            )
+            .size(11.0)
+            .color(pal.muted),
+        );
     }
 }
 

@@ -50,6 +50,16 @@ pub const REQUIRED_PBR_SUBTYPES: &[&str] = &["albedo", "normal", "roughness"];
 /// Quixel `<hash>/{1K,2K,4K,8K,512}/` resolution sub-folders.
 static RES_DIR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(\d+K|512)$").unwrap());
 
+/// Variation sub-folders of a Quixel 3D plant (`Var1`, `Var12`…).
+static VAR_DIR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^var\d+$").unwrap());
+
+/// True for a `Var<N>` folder holding meshes.
+pub fn is_variation_dir(e: &Entry) -> bool {
+    e.is_dir
+        && VAR_DIR.is_match(&e.name)
+        && pyfs::scandir(&e.path).iter().any(|s| s.is_file && is_model_or_scene(&s.ext_lower()))
+}
+
 fn has(set: &[&str], ext: &str) -> bool {
     set.contains(&ext)
 }
@@ -159,7 +169,14 @@ pub fn is_material_dir(entries: &[Entry]) -> bool {
 }
 
 /// True if a folder (given its OS-order entries) is a leaf 3-D asset folder.
+///
+/// Rust-only (README "Intentional differences"): a folder with `Var<N>`
+/// mesh sub-folders — a Quixel 3D plant — is one asset, not a container of
+/// its variations.
 pub fn is_model_asset_dir(entries: &[Entry]) -> bool {
+    if entries.iter().any(is_variation_dir) {
+        return true;
+    }
     let mut has_direct_image = false;
     for e in entries {
         if hidden_or_skipped(&e.name) || !e.is_file {

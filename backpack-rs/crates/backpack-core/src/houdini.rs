@@ -12,6 +12,7 @@ use std::time::Duration;
 use indexmap::IndexMap;
 use serde_json::{Value, json};
 
+use crate::plant;
 use crate::scanner::{ScannedAsset, ScannedMaterial};
 
 pub const HOST: [u8; 4] = [127, 0, 0, 1];
@@ -244,6 +245,40 @@ pub fn material_from_scan(mat: &ScannedMaterial) -> Value {
     }
     let preview = mat.preview_path.as_deref().filter(|p| p.exists()).map(resolved).unwrap_or_default();
     material_payload(&mat.name, &maps, &preview)
+}
+
+/// `import_plant`: a Quixel 3D plant as a Solaris component — every
+/// variation at `lod` (changeable in Houdini), its Atlas material and, for
+/// the last LOD when there is one, the Billboard material. `None` when the
+/// asset is not a plant.
+pub fn plant_payload(mat: &ScannedMaterial, lod: u32, renderer: Renderer) -> Option<Value> {
+    let vars = plant::variations(mat);
+    let max = plant::max_lod(&vars)?;
+    let maps = |set: &str| -> IndexMap<String, String> {
+        plant::textures(&mat.path, set).into_iter().map(|(k, p)| (k, houdini_path(&p))).collect()
+    };
+    let billboard = maps("Billboard");
+    let billboard_lod = (!billboard.is_empty() && max > 0).then_some(max);
+    let variations: Vec<Value> = vars
+        .iter()
+        .filter_map(|v| {
+            let dir = v.template.parent()?;
+            let file = v.template.file_name()?.to_string_lossy().into_owned();
+            Some(json!({"name": v.name, "template": format!("{}/{file}", houdini_path(dir)), "lods": v.lods}))
+        })
+        .collect();
+    Some(json!({
+        "version": 2,
+        "action": "import_plant",
+        "name": plant::quixel_name(&mat.path).unwrap_or_else(|| mat.name.clone()),
+        "lod": lod.min(max),
+        "max_lod": max,
+        "billboard_lod": billboard_lod,
+        "variations": variations,
+        "maps": maps("Atlas"),
+        "billboard": billboard,
+        "renderer": renderer.as_str(),
+    }))
 }
 
 /// Payload for a single texture.
