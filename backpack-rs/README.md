@@ -158,8 +158,9 @@ Built-in extensions:
   picked in the Project Browser or the sequence of an image selected in an
   Explorer; layers (AOVs), versions side by side, scrubbing.
 * **Houdini** — the open Houdini scene (*Save as v007…*, or into a shot),
-  and sending the selected material (full RS network, into `/mat` or a
-  Solaris Material Library) or texture (node in the active RS Material
+  and sending the selected material (full RS network into `/mat`, or in
+  Solaris a Redshift / Karma / MaterialX / Arnold material in the Material
+  Library LOP active in Houdini) or texture (node in the active RS Material
   Builder) to *Backpack for Houdini* on TCP 29700.
 
 The shell adds **Quick-Open** (Ctrl+K or Window → Go to folder…): type part
@@ -229,7 +230,12 @@ saved into a shot as a first version. The Project Browser opens a version in
 Houdini, and imports a cache into `/obj` (File / Alembic / USD Import SOP)
 or **Solaris** `/stage` (Reference LOP for USD, Alembic and bgeo, Volume LOP
 for VDB, SOP Create LOP otherwise), appended after the display node.
-Materials can be built in a Solaris Material Library instead of `/mat`.
+In Solaris mode a material is built for the chosen renderer — Redshift,
+Karma (Karma Material Builder), MaterialX (MaterialX Builder) or Arnold
+(Arnold Material Builder) — inside the Material Library LOP the user has
+active (the one open in the Network Editor, else the selected one, else the
+only one in `/stage`); no library is created, and Houdini answers with an
+error when none is active or the renderer is not installed.
 
 ## Look
 
@@ -439,7 +445,8 @@ Moseng Backpack을 Rust로 다시 만든 버전입니다. **Explorer가 호스�
 * **Media Player**: EXR·PNG 시퀀스 재생(레이어/AOV, 버전 나란히 비교, 스크러빙, Space·←·→).
 * **Houdini 연동(프로토콜 2, Backpack for Houdini의 `pipeline` 브랜치)**: Houdini에 열린 씬을 인식해 다음
   버전으로 저장하고, 버전을 Houdini에서 열고, 캐시를 `/obj` 또는 **Solaris `/stage`**(Reference·Volume·
-  SOP Create LOP)로 가져오며, 머티리얼을 Solaris Material Library에 만들 수 있습니다.
+  SOP Create LOP)로 가져오며, 머티리얼을 Houdini에서 활성화된 Material Library LOP에
+  렌더러별(Redshift·Karma·MaterialX·Arnold)로 만들 수 있습니다.
 * **Sequence Namer**: PNG·EXR 시퀀스(몇 장~수천 장)와 그 폴더의 이름을 한 번에 바꿉니다. 폴더를 고르면
   이름 조각이 칩으로 나오고, 칩을 눌러 지우면 모든 프레임에서 그 부분이 빠집니다
   (`261109_Sequence_in_fin_00123` → `Sequence_in_00123`). 찾기 → 바꾸기도 됩니다. 프레임 번호와 확장자는

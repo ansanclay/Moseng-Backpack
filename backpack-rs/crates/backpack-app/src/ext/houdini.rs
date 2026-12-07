@@ -6,14 +6,15 @@
 //!   An unsaved or outside scene can be saved into a shot as its first
 //!   version.
 //! * **Send** — the material (full RS network) or texture selected in the
-//!   wired Explorer, into `/mat` or a Solaris Material Library in `/stage`.
+//!   wired Explorer, into `/mat`, or — in Solaris — into the Material
+//!   Library LOP active in Houdini, for Redshift, Karma, MaterialX or Arnold.
 //!
 //! Connection, requests and follow-ups live in `host.hou` (shared with the
 //! Project Browser); nothing here waits on the socket.
 
 use std::path::{Path, PathBuf};
 
-use backpack_core::houdini::{self, Context};
+use backpack_core::houdini::{self, Context, Renderer};
 use backpack_core::pipeline::{EntityKind, SceneGroup, VersionInfo, scenes};
 use backpack_core::pyfs;
 use egui::{Id, RichText, Ui};
@@ -266,7 +267,11 @@ impl Houdini {
                 .inner;
             let r = if online { r } else { r.on_disabled_hover_text(OFFLINE_HELP) };
             if r.clicked() {
-                let payload = if is_material { houdini::with_context(payload, host.hou.context) } else { payload };
+                let payload = if is_material {
+                    houdini::with_context(payload, host.hou.context, host.hou.renderer)
+                } else {
+                    payload
+                };
                 host.hou.send(name.clone(), payload, After::Nothing, &host.ctx.clone());
             }
             if is_material {
@@ -277,6 +282,21 @@ impl Houdini {
                 }
             }
         });
+        if is_material && host.hou.context == Context::Stage {
+            ui.add_space(6.0);
+            let renderers = Renderer::ALL.map(|r| Seg::Text(r.label()));
+            let current = Renderer::ALL.iter().position(|r| *r == host.hou.renderer);
+            if let Some(i) = segmented(ui, &pal, "houdini-renderer", &renderers, current, true) {
+                host.hou.renderer = Renderer::ALL[i];
+            }
+            ui.label(
+                RichText::new(
+                    "Built in the Material Library LOP active in Houdini (selected, or the one you are inside).",
+                )
+                .size(11.0)
+                .color(pal.muted),
+            );
+        }
     }
 }
 

@@ -109,6 +109,42 @@ impl Context {
     }
 }
 
+/// Which renderer a Solaris material is built for (in the Material Library
+/// LOP the user has active).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Renderer {
+    #[default]
+    Redshift,
+    /// Karma Material Builder (MaterialX standard surface).
+    Karma,
+    /// Plain MaterialX Builder.
+    MaterialX,
+    /// Arnold Material Builder (standard_surface).
+    Arnold,
+}
+
+impl Renderer {
+    pub const ALL: [Renderer; 4] = [Renderer::Redshift, Renderer::Karma, Renderer::MaterialX, Renderer::Arnold];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Renderer::Redshift => "redshift",
+            Renderer::Karma => "karma",
+            Renderer::MaterialX => "mtlx",
+            Renderer::Arnold => "arnold",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Renderer::Redshift => "Redshift",
+            Renderer::Karma => "Karma",
+            Renderer::MaterialX => "MaterialX",
+            Renderer::Arnold => "Arnold",
+        }
+    }
+}
+
 /// What a running Houdini told `ping` (protocol 2; older plugins only say
 /// "pong", which leaves these empty).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -166,13 +202,15 @@ pub fn import_cache_payload(path: &str, name: &str, kind: &str, context: Context
     json!({"version": 2, "action": "import_cache", "path": path, "name": name, "kind": kind, "context": context.as_str()})
 }
 
-/// A material payload aimed at `/mat` or at a Solaris Material Library.
-pub fn with_context(mut payload: Value, context: Context) -> Value {
+/// A material payload aimed at `/mat`, or at the active Solaris Material
+/// Library (built for `renderer`).
+pub fn with_context(mut payload: Value, context: Context, renderer: Renderer) -> Value {
     if context == Context::Stage
         && let Some(obj) = payload.as_object_mut()
     {
         obj.insert("version".into(), json!(2));
         obj.insert("context".into(), json!("stage"));
+        obj.insert("renderer".into(), json!(renderer.as_str()));
     }
     payload
 }
@@ -257,10 +295,11 @@ mod tests {
 
         let p = import_cache_payload("D:/c/fire.$F4.bgeo.sc", "fire", "bgeo.sc", Context::Stage);
         assert_eq!((p["action"].as_str(), p["context"].as_str()), (Some("import_cache"), Some("stage")));
-        let m = with_context(material_payload("Rock", &IndexMap::new(), ""), Context::Stage);
+        let m = with_context(material_payload("Rock", &IndexMap::new(), ""), Context::Stage, Renderer::Karma);
         assert_eq!((m["context"].as_str(), m["version"].as_u64()), (Some("stage"), Some(2)));
-        let m = with_context(material_payload("Rock", &IndexMap::new(), ""), Context::Obj);
-        assert!(m.get("context").is_none());
+        assert_eq!(m["renderer"].as_str(), Some("karma"));
+        let m = with_context(material_payload("Rock", &IndexMap::new(), ""), Context::Obj, Renderer::Karma);
+        assert!(m.get("context").is_none() && m.get("renderer").is_none());
         assert_eq!(save_scene_payload("D:/a.hip")["action"], "save_scene");
     }
 

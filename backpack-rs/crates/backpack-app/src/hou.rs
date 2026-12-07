@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use backpack_core::houdini::{self, Context, Session};
+use backpack_core::houdini::{self, Context, Renderer, Session};
 use backpack_core::pipeline::VersionInfo;
 use serde_json::Value;
 
@@ -40,6 +40,8 @@ pub struct HoudiniLink {
     pending: Vec<Pending>,
     /// Where materials go: `/mat`, or a Solaris Material Library.
     pub context: Context,
+    /// Which renderer a Solaris material is built for.
+    pub renderer: Renderer,
 }
 
 impl Default for HoudiniLink {
@@ -50,6 +52,7 @@ impl Default for HoudiniLink {
             started: false,
             pending: Vec::new(),
             context: Context::Obj,
+            renderer: Renderer::default(),
         }
     }
 }
