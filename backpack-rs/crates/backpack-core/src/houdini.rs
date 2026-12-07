@@ -121,10 +121,13 @@ pub enum Renderer {
     MaterialX,
     /// Arnold Material Builder (standard_surface).
     Arnold,
+    /// USD MaterialX Builder (Arnold), as HtoA's tool makes it.
+    ArnoldMaterialX,
 }
 
 impl Renderer {
-    pub const ALL: [Renderer; 4] = [Renderer::Redshift, Renderer::Karma, Renderer::MaterialX, Renderer::Arnold];
+    pub const ALL: [Renderer; 5] =
+        [Renderer::Redshift, Renderer::Karma, Renderer::MaterialX, Renderer::Arnold, Renderer::ArnoldMaterialX];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -132,6 +135,7 @@ impl Renderer {
             Renderer::Karma => "karma",
             Renderer::MaterialX => "mtlx",
             Renderer::Arnold => "arnold",
+            Renderer::ArnoldMaterialX => "arnold_mtlx",
         }
     }
 
@@ -141,6 +145,7 @@ impl Renderer {
             Renderer::Karma => "Karma",
             Renderer::MaterialX => "MaterialX",
             Renderer::Arnold => "Arnold",
+            Renderer::ArnoldMaterialX => "Arnold MtlX",
         }
     }
 }
