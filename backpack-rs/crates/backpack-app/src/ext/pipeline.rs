@@ -6,7 +6,9 @@
 //!   file of the one picked, grouped by file with all its versions (comment,
 //!   who, when, formats). Double-click opens a version; *Save next version*
 //!   copies the latest to `v+1` with a comment.
-//! * **Products** — caches and exports by name, with their versions.
+//! * **Products** — caches and exports by name, with their versions (and
+//!   a wedge's values); *Clean up* moves all but the latest versions to the
+//!   Recycle Bin.
 //! * **Media** — renders and movies; picking one sends it to the Media
 //!   Player wired to this panel (`media` port).
 //!
@@ -16,7 +18,9 @@
 use std::path::{Path, PathBuf};
 
 use backpack_core::houdini::{self, Context};
-use backpack_core::pipeline::{self, EntityInfo, EntityKind, Output, OutputKind, SceneGroup, VersionInfo, scenes};
+use backpack_core::pipeline::{
+    self, EntityInfo, EntityKind, Output, OutputKind, OutputVersion, SceneGroup, VersionInfo, scenes,
+};
 use backpack_core::pyfs;
 use egui::{Align2, CornerRadius, FontId, Id, Rect, RichText, Sense, Stroke, Ui, UiBuilder, pos2, vec2};
 
@@ -52,9 +56,41 @@ enum CommentFor {
 }
 
 enum Dialog {
-    Comment { title: String, text: String, for_: CommentFor },
-    NewEntity { kind: EntityKind, name: String, start: i64, end: i64, description: String },
+    Comment {
+        title: String,
+        text: String,
+        for_: CommentFor,
+    },
+    NewEntity {
+        kind: EntityKind,
+        name: String,
+        start: i64,
+        end: i64,
+        description: String,
+    },
     Settings(Draft),
+    /// Old versions of the picked product (or of every product) to the
+    /// Recycle Bin, the latest `keep` left.
+    Cleanup {
+        all: bool,
+        keep: usize,
+    },
+}
+
+/// The versions Clean up removes from `products`: all but the latest
+/// `keep` with a version label (unversioned files are never touched).
+fn old_versions<'a>(products: &[&'a Output], keep: usize) -> Vec<(&'a Output, Vec<&'a OutputVersion>)> {
+    products
+        .iter()
+        .map(|o| (*o, o.versions.iter().filter(|v| !v.label.is_empty()).skip(keep.max(1)).collect::<Vec<_>>()))
+        .filter(|(_, old)| !old.is_empty())
+        .collect()
+}
+
+/// `size 3, seed 11`
+fn wedge_summary(v: &OutputVersion) -> Option<String> {
+    let w = v.wedge.as_ref().filter(|w| !w.values.is_empty())?;
+    Some(w.values.iter().map(|(k, v)| format!("{k} {v}")).collect::<Vec<_>>().join(", "))
 }
 
 /// The pipeline settings as edited in the dialog.
@@ -517,6 +553,7 @@ impl ProjectBrowser {
             if let Some((a, b)) = set.range() {
                 meta.push(format!("{a}–{b}"));
             }
+            meta.extend(wedge_summary(latest));
             meta.push(o.location.clone());
             let room = if o.versions.len() > 1 { 70.0 } else { 0.0 };
             painter.galley(
@@ -557,10 +594,19 @@ impl ProjectBrowser {
                 }
             }
             let dir = set.dir.clone();
+            let versioned = o.versions.iter().filter(|v| !v.label.is_empty()).count();
             resp.on_hover_text(set.first().display().to_string()).context_menu(|ui| {
                 menu(ui, 200.0);
                 if menu_item(ui, &pal, Icon::Folder, "Show in File Explorer", false) {
                     util::reveal(&dir);
+                }
+                if kind == OutputKind::Product
+                    && versioned > 1
+                    && menu_item(ui, &pal, Icon::Trash, "Clean up old versions…", false)
+                {
+                    self.output = Some(key.clone());
+                    self.output_version = 0;
+                    self.dialog = Some(Dialog::Cleanup { all: false, keep: 2 });
                 }
             });
         }
@@ -596,6 +642,11 @@ impl ProjectBrowser {
         };
         ui.label(RichText::new(&o.name).font(theme::mono(15.0)).color(pal.text));
         ui.label(RichText::new(&o.location).font(theme::mono(10.5)).color(pal.faint));
+        if kind == OutputKind::Product {
+            let total: u64 = o.versions.iter().map(|v| v.size).sum();
+            let n = util::plural(o.versions.len(), "version", "versions");
+            ui.label(RichText::new(format!("{n}  ·  {}", util::human_size(total))).size(11.5).color(pal.muted));
+        }
         ui.add_space(6.0);
         self.output_version = self.output_version.min(o.versions.len() - 1);
         let v = &o.versions[self.output_version];
@@ -635,6 +686,13 @@ impl ProjectBrowser {
                         host.hou.send(format!("Importing {}", o.name), payload, After::Nothing, &host.ctx.clone());
                     }
                 }
+                if o.versions.iter().filter(|v| !v.label.is_empty()).count() > 1
+                    && button(ui, &pal, Kind::Ghost, Some(Icon::Trash), "Clean up…")
+                        .on_hover_text("Move all but the latest versions to the Recycle Bin")
+                        .clicked()
+                {
+                    self.dialog = Some(Dialog::Cleanup { all: false, keep: 2 });
+                }
             }
         });
         ui.add_space(8.0);
@@ -668,6 +726,19 @@ impl ProjectBrowser {
                 self.pick(host, me, o, i, true);
             }
         }
+        if let Some(w) = &v.wedge {
+            ui.add_space(10.0);
+            let title = if w.count > 0 {
+                format!("Wedge w{:02} of {}", w.index, w.count)
+            } else {
+                format!("Wedge w{:02}", w.index)
+            };
+            caption(ui, &pal, &title);
+            ui.add_space(4.0);
+            for (name, value) in &w.values {
+                fact_row(ui, &pal, name, value);
+            }
+        }
         ui.add_space(10.0);
         caption(ui, &pal, if kind == OutputKind::Media { "Layers" } else { "Files" });
         ui.add_space(4.0);
@@ -687,7 +758,87 @@ impl ProjectBrowser {
         let ctx = ui.ctx().clone();
         let mut close = false;
         let mut done: Option<Result<String, String>> = None;
+        let picked = self.output.clone();
         match dialog {
+            Dialog::Cleanup { all, keep } => {
+                let scan = host.pipe.scan.clone();
+                let products: Vec<&Output> = scan.as_deref().map_or_else(Vec::new, |s| {
+                    s.products
+                        .iter()
+                        .filter(|o| {
+                            *all || picked
+                                .as_ref()
+                                .is_some_and(|(k, l, n)| *k == OutputKind::Product && *l == o.location && *n == o.name)
+                        })
+                        .collect()
+                });
+                let old = old_versions(&products, *keep);
+                let count: usize = old.iter().map(|(_, v)| v.len()).sum();
+                let size: u64 = old.iter().flat_map(|(_, v)| v.iter().map(|v| v.size)).sum();
+                let r = modal(&ctx, &pal, Id::new("pipeline-cleanup"), 460.0, |ui| {
+                    modal_title(ui, &pal, "Clean up old versions");
+                    let this = picked.as_ref().map_or("This cache", |(_, _, n)| n.as_str());
+                    let scopes = [Seg::Text(this), Seg::Text("All caches")];
+                    if let Some(i) = segmented(ui, &pal, "cleanup-scope", &scopes, Some(usize::from(*all)), true) {
+                        *all = i == 1;
+                    }
+                    ui.add_space(10.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Keep the latest").color(pal.text_2));
+                        ui.add(egui::DragValue::new(keep).range(1..=50));
+                        ui.label(RichText::new(if *keep == 1 { "version" } else { "versions" }).color(pal.text_2));
+                    });
+                    ui.add_space(10.0);
+                    if old.is_empty() {
+                        ui.label(RichText::new("Nothing older to remove.").color(pal.muted));
+                    } else {
+                        egui::ScrollArea::vertical().max_height(200.0).auto_shrink([false, true]).show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            for (o, versions) in &old {
+                                let labels: Vec<&str> = versions.iter().rev().map(|v| v.label.as_str()).collect();
+                                let bytes: u64 = versions.iter().map(|v| v.size).sum();
+                                fact_row(
+                                    ui,
+                                    &pal,
+                                    &o.name,
+                                    &format!("{}  ·  {}", labels.join(", "), util::human_size(bytes)),
+                                );
+                            }
+                        });
+                        ui.add_space(8.0);
+                        ui.label(
+                            RichText::new(
+                                "They go to the Recycle Bin. A scene that reads one of them by its number will \
+                                 not find it any more.",
+                            )
+                            .size(11.5)
+                            .color(pal.muted),
+                        );
+                    }
+                    ui.add_space(14.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let label = format!(
+                            "Move {} ({}) to the Recycle Bin",
+                            util::plural(count, "version", "versions"),
+                            util::human_size(size)
+                        );
+                        let ok = count > 0 && !host.job_running();
+                        let go =
+                            ui.add_enabled_ui(ok, |ui| button(ui, &pal, Kind::Danger, Some(Icon::Trash), &label)).inner;
+                        if go.clicked() {
+                            let versions: Vec<OutputVersion> =
+                                old.iter().flat_map(|(_, v)| v.iter().map(|v| (*v).clone())).collect();
+                            host.start_clean_versions(versions);
+                            self.output_version = 0;
+                            close = true;
+                        }
+                        if button(ui, &pal, Kind::Ghost, None, "Cancel").clicked() {
+                            close = true;
+                        }
+                    });
+                });
+                close |= r.should_close();
+            }
             Dialog::Comment { title, text, for_ } => {
                 let r = modal(&ctx, &pal, Id::new("pipeline-comment"), 420.0, |ui| {
                     modal_title(ui, &pal, title);
@@ -1044,5 +1195,65 @@ impl Extension for ProjectBrowser {
             });
         });
         ui.allocate_rect(area, Sense::hover());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use backpack_core::pipeline::outputs::{FileSet, Wedge};
+
+    fn version(label: &str, size: u64) -> OutputVersion {
+        let set = FileSet {
+            dir: PathBuf::from(format!("D:/p/bake/fire/{label}")),
+            prefix: "fire.".into(),
+            ext: ".bgeo.sc".into(),
+            frames: vec![1, 2],
+            pad: 4,
+            size,
+            modified: 0.0,
+        };
+        OutputVersion {
+            label: label.into(),
+            key: label.trim_start_matches('v').parse().unwrap_or(0),
+            layers: vec![("fire".into(), set)],
+            modified: 0.0,
+            size,
+            wedge: None,
+        }
+    }
+
+    fn output(name: &str, labels: &[&str]) -> Output {
+        Output {
+            kind: OutputKind::Product,
+            name: name.into(),
+            location: format!("bake/{name}"),
+            versions: labels.iter().map(|l| version(l, 10)).collect(),
+        }
+    }
+
+    #[test]
+    fn clean_up_keeps_the_latest_and_never_unversioned_files() {
+        let fire = output("fire", &["v004", "v003", "v002", "v001"]);
+        let smoke = output("smoke", &["v002", "v001", ""]);
+        let one = output("one", &["v001"]);
+        let all = [&fire, &smoke, &one];
+        let plan = old_versions(&all, 2);
+        let names: Vec<(&str, Vec<&str>)> =
+            plan.iter().map(|(o, v)| (o.name.as_str(), v.iter().map(|v| v.label.as_str()).collect())).collect();
+        assert_eq!(names, vec![("fire", vec!["v002", "v001"])]);
+        let plan = old_versions(&all, 1);
+        assert_eq!(plan.iter().map(|(_, v)| v.len()).sum::<usize>(), 4, "fire v003–v001 and smoke v001");
+        // Keep 0 still keeps one.
+        assert_eq!(old_versions(&[&fire], 0)[0].1.len(), 3);
+    }
+
+    #[test]
+    fn wedge_values_read_as_one_line() {
+        let mut v = version("v003", 1);
+        assert_eq!(wedge_summary(&v), None);
+        v.wedge =
+            Some(Wedge { index: 2, count: 4, values: vec![("size".into(), "3".into()), ("seed".into(), "11".into())] });
+        assert_eq!(wedge_summary(&v).as_deref(), Some("size 3, seed 11"));
     }
 }

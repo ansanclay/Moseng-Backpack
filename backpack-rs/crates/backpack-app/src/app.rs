@@ -104,8 +104,9 @@ pub struct BackpackApp {
     /// Files to offer the Importer once the library is up (launch arguments,
     /// hand-offs from later launches).
     pending_import: Vec<PathBuf>,
-    /// Hand-offs from launches with files (see `instance.rs`).
-    inbox: Option<std::sync::mpsc::Receiver<Vec<PathBuf>>>,
+    /// Hand-offs from launches with files, and notices from Houdini (see
+    /// `instance.rs`).
+    inbox: Option<std::sync::mpsc::Receiver<instance::Message>>,
 }
 
 #[derive(Clone, Copy)]
@@ -1133,10 +1134,17 @@ impl eframe::App for BackpackApp {
         }
         self.host.begin_frame();
         // Files dropped on the app's icon while it runs: bring the window up.
+        // A notice (a Houdini cook finished): show it, read the project again.
         if let Some(rx) = &self.inbox {
             let before = self.pending_import.len();
-            while let Ok(paths) = rx.try_recv() {
-                self.pending_import.extend(paths);
+            while let Ok(message) = rx.try_recv() {
+                match message {
+                    instance::Message::Paths(paths) => self.pending_import.extend(paths),
+                    instance::Message::Notice(text) => {
+                        self.host.notify(text);
+                        self.host.pipe.rescan(&ctx);
+                    }
+                }
             }
             if self.pending_import.len() > before {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));

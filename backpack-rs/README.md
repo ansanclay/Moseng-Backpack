@@ -177,6 +177,9 @@ paths to the open window (loopback port 29711) and exits, so they appear in
 its Importer and the window comes to the front. On Windows 11, dragging
 files onto the *running* app's taskbar button raises the window after a
 moment — drop them on it. Nothing is copied until *Import* is pressed.
+*Moseng's Hassan* uses the same port to say a cook finished
+(`{"notice": "…"}`): the line shows as a notice and the open project is
+read again, so new caches appear in the Project Browser.
 
 **Delete** (the Delete key or the Explorer's context menu, after a
 confirmation) moves the selected items and their sidecars to the Recycle Bin.
@@ -219,6 +222,11 @@ or changes (`host.pipe`).
 * **Products** — caches and exports (`.bgeo.sc`, `.vdb`, `.abc`, `.usd*`,
   `.fbx`, `.obj`, `.rs`, `.ass`…) in the caches role folders, as frame
   sequences or single files, versioned by `v###` folders or name tokens.
+  A Hassan Cache (TOPs) wedge version's `wedge.json` (written beside its
+  files) shows as the values it was cooked with. *Clean up…* moves all but
+  the latest N versions of a cache — or of every cache — to the Recycle
+  Bin (a version folder whole when it holds nothing else; unversioned
+  files are never touched).
 * **Media** — renders and movies in the renders role folders; with version
   folders, each version's sub-folders are its layers (AOVs).
 
@@ -462,6 +470,9 @@ Moseng's Backpack을 Rust로 다시 만든 버전입니다. **Explorer가 호스
   버전(코멘트·작성자·시간·원본 버전), 캐시(Products), 렌더(Media)로 보여 줍니다. 폴더 구조는 바꾸지 않고
   `<프로젝트>/cache/pipeline.json`에서 폴더 역할(씬·에셋·캐시·렌더·레퍼런스)을 지정합니다(저장 전에는
   프로젝트 폴더에서 추측). *다음 버전으로 저장*, 새 샷/에셋, 파일에서 새 씬 만들기를 지원합니다.
+  Hassan Cache (TOPs) 웨지 버전은 구운 값(`wedge.json`)을 버전 옆에 보여 주고, *Clean up…*으로 캐시 하나
+  또는 모든 캐시의 최신 N개만 남기고 나머지 버전을 휴지통으로 보냅니다. Houdini에서 쿡이 끝나면 알림이 뜨고
+  프로젝트를 다시 읽습니다.
 * **Media Player**: EXR·PNG 시퀀스 재생(레이어/AOV, 버전 나란히 비교, 스크러빙, Space·←·→).
 * **Houdini 연동(프로토콜 2, Moseng's Hassan의 `pipeline` 브랜치)**: Houdini에 열린 씬을 인식해 다음
   버전으로 저장하고, 버전을 Houdini에서 열고, 캐시를 `/obj` 또는 **Solaris `/stage`**(Reference·Volume·

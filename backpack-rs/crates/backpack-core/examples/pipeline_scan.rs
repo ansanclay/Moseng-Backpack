@@ -36,5 +36,8 @@ fn main() {
             v.layers.len(),
             o.format()
         );
+        if let Some(w) = &v.wedge {
+            println!("      wedge {} of {}: {:?}", w.index, w.count, w.values);
+        }
     }
 }

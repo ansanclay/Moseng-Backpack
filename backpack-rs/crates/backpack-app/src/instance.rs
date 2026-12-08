@@ -6,8 +6,11 @@
 //! that second process hands the paths to the running window over a
 //! loopback socket and exits, so they land in the open app's Importer
 //! instead of a second window. The running app only *offers* the files —
-//! nothing is copied until Import is pressed — so a local client can't do
-//! more than fill the Importer.
+//! nothing is copied until Import is pressed.
+//!
+//! Moseng's Hassan uses the same door to say a cache finished (`{"notice":
+//! "…"}`): the app shows the line and reads the open project again. So a
+//! local client can't do more than fill the Importer or show a notice.
 
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
@@ -21,6 +24,17 @@ const BANNER: &[u8] = b"MOSENG-BACKPACK 1\n";
 const ACK: &[u8] = b"OK\n";
 /// Largest hand-off accepted (a few thousand paths).
 const MAX_BYTES: u64 = 4 << 20;
+/// Longest notice shown.
+const MAX_NOTICE: usize = 200;
+
+/// What arrived from another process.
+#[derive(Debug, PartialEq)]
+pub enum Message {
+    /// Files dropped on the app's icon.
+    Paths(Vec<PathBuf>),
+    /// Something finished elsewhere (a Houdini cook).
+    Notice(String),
+}
 
 fn addr(port: u16) -> SocketAddr {
     SocketAddr::from(([127, 0, 0, 1], port))
@@ -48,7 +62,7 @@ pub fn forward(port: u16, paths: &[PathBuf]) -> bool {
 
 /// Accept hand-offs on `port`; `None` if another instance (or program)
 /// already listens there.
-pub fn listen(port: u16, ctx: egui::Context) -> Option<Receiver<Vec<PathBuf>>> {
+pub fn listen(port: u16, ctx: egui::Context) -> Option<Receiver<Message>> {
     let listener = TcpListener::bind(addr(port)).ok()?;
     let (tx, rx) = channel();
     std::thread::spawn(move || {
@@ -56,8 +70,8 @@ pub fn listen(port: u16, ctx: egui::Context) -> Option<Receiver<Vec<PathBuf>>> {
             let (tx, ctx) = (tx.clone(), ctx.clone());
             // One thread per client, so a stuck one can't block the next.
             std::thread::spawn(move || {
-                if let Some(paths) = serve(stream)
-                    && tx.send(paths).is_ok()
+                if let Some(message) = serve(stream)
+                    && tx.send(message).is_ok()
                 {
                     ctx.request_repaint();
                 }
@@ -67,14 +81,26 @@ pub fn listen(port: u16, ctx: egui::Context) -> Option<Receiver<Vec<PathBuf>>> {
     Some(rx)
 }
 
-fn serve(mut stream: TcpStream) -> Option<Vec<PathBuf>> {
+fn serve(mut stream: TcpStream) -> Option<Message> {
     stream.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
     stream.write_all(BANNER).ok()?;
     let mut buf = Vec::new();
     (&mut stream).take(MAX_BYTES).read_to_end(&mut buf).ok()?;
-    let list: Vec<String> = serde_json::from_slice(&buf).ok()?;
+    let message = match serde_json::from_slice(&buf).ok()? {
+        serde_json::Value::Object(o) => {
+            let text = o.get("notice")?.as_str()?.trim();
+            if text.is_empty() {
+                return None;
+            }
+            Message::Notice(text.chars().take(MAX_NOTICE).collect())
+        }
+        list => {
+            let list: Vec<String> = serde_json::from_value(list).ok()?;
+            Message::Paths(list.into_iter().map(PathBuf::from).collect())
+        }
+    };
     stream.write_all(ACK).ok()?;
-    Some(list.into_iter().map(PathBuf::from).collect())
+    Some(message)
 }
 
 #[cfg(test)]
@@ -92,7 +118,37 @@ mod tests {
         assert!(listen(port, egui::Context::default()).is_none(), "only one instance listens");
         let paths = vec![PathBuf::from(r"C:\drops\rock_albedo.png"), PathBuf::from(r"D:\한글 폴더\노말.exr")];
         assert!(forward(port, &paths));
-        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), paths);
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), Message::Paths(paths));
+    }
+
+    /// What Moseng's Hassan does (`hassan_hou/backpack.py`).
+    fn send_notice(port: u16, body: &[u8]) -> bool {
+        let mut stream = TcpStream::connect(addr(port)).unwrap();
+        let mut banner = vec![0u8; BANNER.len()];
+        stream.read_exact(&mut banner).unwrap();
+        stream.write_all(body).unwrap();
+        stream.shutdown(Shutdown::Write).unwrap();
+        let mut ack = Vec::new();
+        let _ = stream.read_to_end(&mut ack);
+        ack == ACK
+    }
+
+    #[test]
+    fn houdini_can_leave_a_notice() {
+        let port = free_port();
+        let rx = listen(port, egui::Context::default()).expect("port is free");
+        assert!(send_notice(port, br#"{"notice": "  Hassan Cache (TOPs): simc v3: cooked "}"#));
+        assert_eq!(
+            rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+            Message::Notice("Hassan Cache (TOPs): simc v3: cooked".into())
+        );
+        let long = format!(r#"{{"notice": "{}"}}"#, "x".repeat(1000));
+        assert!(send_notice(port, long.as_bytes()));
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), Message::Notice("x".repeat(MAX_NOTICE)));
+        // Anything else is refused.
+        assert!(!send_notice(port, br#"{"open": "C:/evil.exe"}"#));
+        assert!(!send_notice(port, b"42"));
+        assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
     }
 
     #[test]

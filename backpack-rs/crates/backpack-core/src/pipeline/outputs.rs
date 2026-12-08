@@ -12,6 +12,9 @@
 //!   one version folder is that version's layers (AOVs:
 //!   `render/shot/v002/beauty/…`, `…/v002/depth/…`); without them, each
 //!   image sequence or movie is its own item.
+//!
+//! A product version of a Hassan Cache (TOPs) wedge has a `wedge.json`
+//! beside its files: which wedge it is and the values it was cooked with.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -102,6 +105,84 @@ pub struct OutputVersion {
     pub layers: Vec<(String, FileSet)>,
     pub modified: f64,
     pub size: u64,
+    /// A product made by a wedge: what it was cooked with.
+    pub wedge: Option<Wedge>,
+}
+
+/// Beside a wedge's files (written by Moseng's Hassan).
+pub const WEDGE_FILE: &str = "wedge.json";
+
+/// One wedge of a Hassan Cache (TOPs).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Wedge {
+    pub index: i64,
+    pub count: i64,
+    /// (parameter or channel, value as text), in the order they were written.
+    pub values: Vec<(String, String)>,
+}
+
+/// `3`, `0.25`, `1 0.5 2` — up to four significant digits.
+fn value_text(v: &serde_json::Value) -> String {
+    match v {
+        serde_json::Value::Number(n) => match (n.as_i64(), n.as_f64()) {
+            (Some(i), _) => i.to_string(),
+            (None, Some(f)) if f.fract() == 0.0 && f.abs() < 1e15 => format!("{f:.0}"),
+            (None, Some(f)) => {
+                let digits = (3 - f.abs().log10().floor() as i32).clamp(0, 12) as usize;
+                let s = format!("{f:.digits$}");
+                if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.').to_string() } else { s }
+            }
+            _ => n.to_string(),
+        },
+        serde_json::Value::Array(items) => items.iter().map(value_text).collect::<Vec<_>>().join(" "),
+        serde_json::Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// The `wedge.json` in `dir`, if there is a readable one.
+pub fn read_wedge(dir: &Path) -> Option<Wedge> {
+    let text = fs::read_to_string(dir.join(WEDGE_FILE)).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let values = v.get("values")?.as_object()?.iter().map(|(k, v)| (k.clone(), value_text(v))).collect();
+    Some(Wedge {
+        index: v.get("wedge").and_then(serde_json::Value::as_i64).unwrap_or(-1),
+        count: v.get("count").and_then(serde_json::Value::as_i64).unwrap_or(0),
+        values,
+    })
+}
+
+impl OutputVersion {
+    /// What to move away to delete this version: its version folder when
+    /// nothing else is in it (files of this version and `wedge.json`),
+    /// otherwise its files one by one. Reads the disk.
+    pub fn removal_targets(&self) -> Vec<PathBuf> {
+        let mut out: Vec<PathBuf> = Vec::new();
+        let mut dirs: Vec<&Path> = self.layers.iter().map(|(_, s)| s.dir.as_path()).collect();
+        dirs.sort();
+        dirs.dedup();
+        for dir in dirs {
+            let mine: Vec<PathBuf> = self
+                .layers
+                .iter()
+                .filter(|(_, s)| s.dir == dir)
+                .flat_map(|(_, s)| {
+                    if s.is_sequence() { s.frames.iter().map(|f| s.path_of(*f)).collect() } else { vec![s.first()] }
+                })
+                .collect();
+            let in_version_folder = names::version_dir(&pyfs::file_name(dir)).is_some();
+            let only_mine = pyfs::scandir(dir).iter().all(|e| {
+                e.is_file
+                    && (e.name.eq_ignore_ascii_case(WEDGE_FILE) || mine.iter().any(|m| pyfs::same_path(m, &e.path)))
+            });
+            if in_version_folder && only_mine {
+                out.push(dir.to_path_buf());
+            } else {
+                out.extend(mine.into_iter().filter(|m| m.exists()));
+            }
+        }
+        out
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -229,6 +310,7 @@ pub fn collect(project: &Path, root: &Path, kind: OutputKind) -> Vec<Output> {
         if sets.is_empty() {
             continue;
         }
+        let wedge = if kind == OutputKind::Product { read_wedge(&dir) } else { None };
         let rel: Vec<String> = pyfs::strip_prefix_ci(&dir, project)
             .unwrap_or_default()
             .components()
@@ -262,11 +344,12 @@ pub fn collect(project: &Path, root: &Path, kind: OutputKind) -> Vec<Output> {
                     (rel.join("/"), name.clone(), label, key, name.clone())
                 }
             };
-            let version = items
-                .entry((location, item))
-                .or_default()
-                .entry((key, label.clone()))
-                .or_insert_with(|| OutputVersion { label, key, layers: Vec::new(), modified: 0.0, size: 0 });
+            let version = items.entry((location, item)).or_default().entry((key, label.clone())).or_insert_with(|| {
+                OutputVersion { label, key, layers: Vec::new(), modified: 0.0, size: 0, wedge: None }
+            });
+            if version.wedge.is_none() && kind == OutputKind::Product {
+                version.wedge = wedge.clone();
+            }
             version.modified = version.modified.max(set.modified);
             version.size += set.size;
             version.layers.push((layer, set));
@@ -323,6 +406,51 @@ mod tests {
         assert!(seq.houdini_pattern().ends_with("fire.$F4.bgeo.sc"));
         let rock = &out[1];
         assert_eq!((rock.name.as_str(), rock.versions[0].label.as_str()), ("rock", "v004"));
+    }
+
+    #[test]
+    fn wedge_values_beside_a_version() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path();
+        for f in 1001..=1002 {
+            touch(&p.join(format!("bake/SH010/simc_w02/v3/simc_w02_v3.{f}.bgeo.sc")));
+            touch(&p.join(format!("bake/SH010/simc_w02/v2/simc_w02_v2.{f}.bgeo.sc")));
+        }
+        fs::write(
+            p.join("bake/SH010/simc_w02/v3/wedge.json"),
+            r#"{"wedge": 2, "count": 4, "values": {"size": 3.0, "seed": 11, "speed": 0.333333, "dir": [1.0, 0.5, 2.25]},
+                "node": "/obj/fx/simc", "hip": "D:/p.hip"}"#,
+        )
+        .unwrap();
+        let out = collect(p, &p.join("bake"), OutputKind::Product);
+        assert_eq!(out.len(), 1, "wedge.json is not a product");
+        let w = out[0].versions[0].wedge.as_ref().expect("v3 has its wedge");
+        assert_eq!((w.index, w.count), (2, 4));
+        let values: Vec<(&str, &str)> = w.values.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        assert_eq!(values, vec![("size", "3"), ("seed", "11"), ("speed", "0.3333"), ("dir", "1 0.5 2.25")]);
+        assert!(out[0].versions[1].wedge.is_none());
+    }
+
+    #[test]
+    fn removing_a_version_takes_its_folder_only_when_it_is_all_that_version() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = tmp.path();
+        for f in 1..=2 {
+            touch(&p.join(format!("bake/fire/v001/fire.{f:04}.bgeo.sc")));
+            // Two products sharing one version folder.
+            touch(&p.join(format!("bake/v001/smoke.{f:04}.vdb")));
+            touch(&p.join(format!("bake/v001/dust.{f:04}.vdb")));
+        }
+        touch(&p.join("bake/fire/v001/wedge.json"));
+        touch(&p.join("bake/mesh/rock_v003.abc"));
+        touch(&p.join("bake/mesh/rock_v004.abc"));
+        let out = collect(p, &p.join("bake"), OutputKind::Product);
+        let get = |n: &str| out.iter().find(|o| o.name == n).unwrap();
+        assert_eq!(get("fire").versions[0].removal_targets(), vec![p.join("bake/fire/v001")]);
+        let smoke = get("smoke").versions[0].removal_targets();
+        assert_eq!(smoke, vec![p.join("bake/v001/smoke.0001.vdb"), p.join("bake/v001/smoke.0002.vdb")]);
+        let rock = get("rock");
+        assert_eq!(rock.versions[1].removal_targets(), vec![p.join("bake/mesh/rock_v003.abc")]);
     }
 
     #[test]

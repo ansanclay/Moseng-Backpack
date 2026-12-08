@@ -208,6 +208,12 @@ enum JobOutcome {
         count: usize,
         result: Result<(), String>,
     },
+    /// Old product versions moved to the Recycle Bin.
+    CleanVersions {
+        count: usize,
+        size: u64,
+        result: Result<(), String>,
+    },
 }
 
 pub struct Job {
@@ -1235,6 +1241,18 @@ impl Host {
                     Err(e) => format!("Delete failed: {e}"),
                 };
             }
+            JobOutcome::CleanVersions { count, size, result } => {
+                self.notify(match result {
+                    Ok(()) => format!(
+                        "Moved {} ({}) to the Recycle Bin",
+                        crate::util::plural(count, "version", "versions"),
+                        crate::util::human_size(size)
+                    ),
+                    Err(e) => format!("Clean up failed: {e}"),
+                });
+                self.pipe.rescan(&self.ctx.clone());
+                return;
+            }
             JobOutcome::TagHead { tag, head } => {
                 if let Some(root_path) = self.root.clone() {
                     tags::set_tag_head(&root_path, &mut self.tags, &tag, &head);
@@ -1334,6 +1352,27 @@ impl Host {
             pane.selected.retain(|p| !paths.contains(p));
         }
         self.spawn_job("Deleting", move |_| JobOutcome::Delete { count, result: crate::platform::recycle(&targets) });
+    }
+
+    /// Project Browser → Clean up (after confirmation): old product versions
+    /// to the Recycle Bin, then read the project again.
+    pub fn start_clean_versions(&mut self, versions: Vec<backpack_core::pipeline::OutputVersion>) {
+        if versions.is_empty() || self.job_running() {
+            return;
+        }
+        let count = versions.len();
+        let size = versions.iter().map(|v| v.size).sum();
+        self.spawn_job("Cleaning up", move |_| {
+            let targets: Vec<PathBuf> = versions.iter().flat_map(|v| v.removal_targets()).collect();
+            let result = crate::platform::recycle(&targets);
+            // Version folders emptied file by file.
+            for v in &versions {
+                for (_, set) in &v.layers {
+                    let _ = std::fs::remove_dir(&set.dir);
+                }
+            }
+            JobOutcome::CleanVersions { count, size, result }
+        });
     }
 
     /// Settings → Advanced → Reset Metadata (after confirmation): delete all

@@ -273,6 +273,7 @@ impl Player {
             modified: set.modified,
             size: set.size,
             layers: vec![(set.name(), set.clone())],
+            wedge: None,
         };
         let start = set.frames.iter().position(|f| set.path_of(*f) == path).unwrap_or(0);
         self.load(set.pattern(), vec![version], 0, key);
