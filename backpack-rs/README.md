@@ -29,11 +29,20 @@ restores the last folder and project, and remembers the panel layout.
 
 ## Releases and updates
 
-Moseng's Backpack is released as one portable exe in the GitHub Releases of
-`ansanclay/Moseng-Backpack` (`MosengBackpack-<version>-windows-x64.exe` +
-`SHA256SUMS.txt`). Put it in a folder of its own, e.g.
-`C:\Tools\MosengBackpack\`. Settings, the layout (`app.ron`), sidecars and
-previews are stored elsewhere, so an update never touches them.
+Moseng's Backpack is released in the GitHub Releases of
+`ansanclay/Moseng-Backpack` as a setup and as a portable exe
+(`MosengBackpack-<version>-setup.exe`, `MosengBackpack-<version>-windows-x64.exe`,
+`SHA256SUMS.txt`):
+
+* **Setup** (`installer/MosengBackpack.iss`, Inno Setup): installs
+  `MosengBackpack.exe` into `C:\Program Files\Moseng Backpack\` (asks for
+  administrator rights; another folder can be picked), with a Start menu
+  shortcut, an optional desktop shortcut and an uninstaller (Settings → Apps).
+* **Portable**: put the exe in a folder of its own, e.g.
+  `C:\Tools\MosengBackpack\`.
+
+Settings, the layout (`app.ron`), sidecars and previews are stored elsewhere,
+so installing, updating or uninstalling never touches them.
 
 * **Checking.** 5 s after start and then every 4 h the app asks GitHub for the
   repo's latest release (drafts and pre-releases don't count). When it is newer
@@ -50,6 +59,11 @@ previews are stored elsewhere, so an update never touches them.
   renamed to `<exe>.old`, the new one takes its name (if that fails the old one
   is put back), and the app restarts with `--after-update <pid>`: the new
   process waits for the old one to exit and deletes the `.old` file.
+* **Installed copies** (the setup's uninstaller beside the exe) can't replace
+  their exe in Program Files: they download the release's setup instead
+  (verified the same way, into the temp folder) and run it with `/SILENT`.
+  Windows asks for permission, the setup closes Backpack, installs, and starts
+  it again (`--after-update 0`); the downloaded setup is deleted then.
 * **Dev builds** (an exe inside a cargo `target` folder) only show the notice
   and never replace themselves.
 * **Moseng's Hassan.** With *Hassan folder* set (the folder Houdini loads
@@ -72,7 +86,9 @@ previews are stored elsewhere, so an update never touches them.
    branch and the tag;
 3. `python backpack-rs/tools/release.py --publish`. It builds into
    `target/dist-build` (a Backpack running from `target/release` doesn't block
-   it), writes `backpack-rs/dist/v<version>/`, and runs `gh release create`.
+   it), compiles the setup with Inno Setup 6 (`winget install
+   JRSoftware.InnoSetup`; `INNO_ISCC` if it isn't in its usual folder), writes
+   `backpack-rs/dist/v<version>/`, and runs `gh release create`.
    It needs the GitHub CLI (`gh auth login`), refuses unless the tag exists
    locally and on origin and points at HEAD, and never pushes. Without
    `--publish` it only writes the files.
@@ -103,7 +119,8 @@ checksum verification and both swaps (the exe swap while that exe is running).
 | `tools/xcheck_sync.py` | Runs Refresh (sidecars → previews → cleanup) with both cores on twin libraries and diffs the results byte-for-byte. |
 | `tools/xcheck_graph.py` | Builds the Synapse graph with the Python `SynapseView` (headless Qt) and the Rust port and diffs nodes, edges and caps. |
 | `tools/xcheck_downscale.py` | Runs "copy as half resolution" with both cores on twin folders and diffs the files created and their pixel sizes. |
-| `tools/release.py` | Builds a release: the portable exe and its `SHA256SUMS.txt` in `dist/v<version>/`; `--publish` uploads them with the GitHub CLI. See [Releases and updates](#releases-and-updates). |
+| `tools/release.py` | Builds a release: the portable exe, the setup (Inno Setup 6, `installer/MosengBackpack.iss`) and their `SHA256SUMS.txt` in `dist/v<version>/`; `--publish` uploads them with the GitHub CLI. See [Releases and updates](#releases-and-updates). |
+| `installer/MosengBackpack.iss` | The setup: Program Files, shortcuts, uninstaller; silent updates for installed copies. |
 | `tools/fake_github.py` | A local stand-in for GitHub's release routes, to try both updaters without publishing anything. |
 
 ## Architecture: an Explorer host with extensions
@@ -632,11 +649,17 @@ Moseng's Backpack을 Rust로 다시 만든 버전입니다. **Explorer가 호스
   (General·Project·Appearance·Advanced)에 Deadline 탭(텔레그램 봇)과 *Updates* 탭이 더해진 6개 탭이며,
   Advanced 탭의 *Reset Metadata…*는 확인 후
   `BACKPACK/cache/JSON`의 사이드카를 모두 삭제합니다.
-* **업데이트**: 앱은 `ansanclay/Moseng-Backpack`의 GitHub Releases에 포터블 exe 하나로 배포됩니다.
-  전용 폴더(예: `C:\Tools\MosengBackpack\`)에 두고 실행하세요. 시작 5초 뒤와 4시간마다 최신 릴리스를
+* **설치**: 앱은 `ansanclay/Moseng-Backpack`의 GitHub Releases에 설치 파일
+  (`MosengBackpack-<버전>-setup.exe`)과 포터블 exe로 배포됩니다. 설치 파일은 `C:\Program Files\Moseng Backpack\`에
+  설치하고(관리자 권한 필요, 다른 폴더 선택 가능) 시작 메뉴·바탕화면 바로가기와 제거 프로그램(설정 → 앱)을 만듭니다.
+  포터블 exe는 전용 폴더(예: `C:\Tools\MosengBackpack\`)에 두고 실행하세요. 설치 파일은
+  `tools/release.py`가 Inno Setup 6(`installer/MosengBackpack.iss`)으로 만듭니다.
+* **업데이트**: 시작 5초 뒤와 4시간마다 최신 릴리스를
   확인하고, 새 버전이 있으면 타이틀 바의 *Update* 버튼과 토스트로 알립니다. *Install and restart*를 눌러야만
   내려받으며, 설정한 저장소의 `releases/download/<tag>/`에서만 받고 `SHA256SUMS.txt`와 GitHub의 digest가
   모두 맞아야 설치합니다. 실행 중인 exe는 `<exe>.old`로 옮기고 새 exe로 바꾼 뒤 다시 시작합니다.
+  설치본(Program Files)은 exe를 직접 바꿀 수 없으므로 새 설치 파일을 같은 방식으로 검증해 조용히 실행합니다.
+  Windows가 권한을 묻고, 설치 파일이 Backpack을 닫고 설치한 뒤 다시 실행합니다.
   설정(`settings.json`)·레이아웃(`app.ron`)·사이드카·프리뷰는 건드리지 않습니다. cargo `target` 폴더의
   개발 빌드는 알림만 합니다. 업데이트 설정은 `~/.moseng_backpack/update.json`에 저장됩니다.
 * **Hassan 업데이트**: Settings → *Updates*의 *Hassan folder*에 후디니가 Hassan을 읽는 폴더

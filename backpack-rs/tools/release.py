@@ -1,5 +1,6 @@
-"""Build a Moseng's Backpack release: the portable exe and its SHA256SUMS.txt,
-named as the app's updater expects them (backpack-core/src/update.rs).
+"""Build a Moseng's Backpack release: the portable exe, the setup that installs
+it into Program Files, and their SHA256SUMS.txt, named as the app's updater
+expects them (backpack-core/src/update.rs).
 
     python backpack-rs/tools/release.py               # → backpack-rs/dist/v<version>/
     python backpack-rs/tools/release.py --publish     # … then gh release create
@@ -12,12 +13,15 @@ v<version>. Steps for a release:
   3. python backpack-rs/tools/release.py --publish   (needs the GitHub CLI, `gh auth login`)
 
 The exe is built into target/dist-build so a running Backpack (target/release)
-doesn't block it. --publish refuses unless the tag exists locally and on
-origin and points at HEAD; it never pushes.
+doesn't block it. The setup is compiled by Inno Setup 6 from
+installer/MosengBackpack.iss (`winget install JRSoftware.InnoSetup`; ISCC is
+looked for in its usual folders, or set INNO_ISCC). --publish refuses unless
+the tag exists locally and on origin and points at HEAD; it never pushes.
 """
 
 import argparse
 import hashlib
+import os
 import re
 import shutil
 import subprocess
@@ -50,6 +54,29 @@ def write_sums(folder: Path, files) -> Path:
     sums = folder / "SHA256SUMS.txt"
     sums.write_text("".join("%s  %s\n" % (sha256(f), f.name) for f in files), encoding="ascii", newline="\n")
     return sums
+
+
+def iscc() -> Path:
+    """Inno Setup's command-line compiler."""
+    env = os.environ.get
+    candidates = [env("INNO_ISCC"), shutil.which("ISCC")] + [
+        os.path.join(root, "Inno Setup 6", "ISCC.exe")
+        for root in (os.path.join(env("LOCALAPPDATA", ""), "Programs"), env("ProgramFiles(x86)"), env("ProgramFiles"))
+        if root
+    ]
+    for c in candidates:
+        if c and Path(c).is_file():
+            return Path(c)
+    sys.exit("Inno Setup 6 is missing: winget install JRSoftware.InnoSetup (or set INNO_ISCC)")
+
+
+def build_setup(version: str, exe: Path, out: Path) -> Path:
+    subprocess.run([str(iscc()), "/Q", "/DAppVersion=" + version, "/DAppExe=" + str(exe), "/O" + str(out),
+                    str(RS / "installer" / "MosengBackpack.iss")], check=True)
+    setup = out / ("MosengBackpack-%s-setup.exe" % version)
+    if not setup.is_file():
+        sys.exit("%s is missing" % setup)
+    return setup
 
 
 def git(*args: str) -> str:
@@ -87,11 +114,12 @@ def main() -> None:
     out.mkdir(parents=True, exist_ok=True)
     exe = out / ("MosengBackpack-%s-windows-x64.exe" % version)
     shutil.copy2(built, exe)
-    sums = write_sums(out, [exe])
-    print("%s\n%s" % (exe, sums.read_text(encoding="ascii")))
+    setup = build_setup(version, exe, out)
+    sums = write_sums(out, [exe, setup])
+    print("%s\n%s\n%s" % (exe, setup, sums.read_text(encoding="ascii")))
 
     if args.publish:
-        cmd = ["gh", "release", "create", tag, str(exe), str(sums), "--repo", REPO, "--verify-tag",
+        cmd = ["gh", "release", "create", tag, str(exe), str(setup), str(sums), "--repo", REPO, "--verify-tag",
                "--title", "Moseng's Backpack %s" % version]
         cmd += ["--notes-file", str(args.notes)] if args.notes else ["--generate-notes"]
         subprocess.run(cmd, check=True)

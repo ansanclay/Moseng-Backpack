@@ -8,8 +8,12 @@
 //!
 //! * Backpack downloads its exe beside the running one, verifies it, swaps
 //!   it in and restarts (`--after-update <pid>`: the new process waits for
-//!   the old one to quit, so its state is saved first). A development build
-//!   (an exe inside a cargo target folder) is only told.
+//!   the old one to quit, so its state is saved first). An installed copy
+//!   (Program Files, its uninstaller beside it) downloads and verifies the
+//!   release's setup instead and runs it silently: Windows asks for
+//!   permission, Backpack closes, and the setup installs and starts it again
+//!   (`installer/MosengBackpack.iss`). A development build (an exe inside a
+//!   cargo target folder) is only told.
 //! * Hassan is unpacked into the folder set in Settings (the one Houdini's
 //!   package file points to), and a running Houdini is told. A git checkout
 //!   is only told.
@@ -40,6 +44,8 @@ use crate::widgets::{Kind, Tone, badge, button, caption, check_row, modal, modal
 pub const AFTER_UPDATE: &str = "--after-update";
 const FIRST_CHECK: Duration = Duration::from_secs(5);
 const EVERY: Duration = Duration::from_secs(4 * 3600);
+/// How an installed copy runs a newer setup (`installer/MosengBackpack.iss`).
+const SETUP_ARGS: [&str; 5] = ["/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS", "/RELAUNCH=1"];
 /// Longest release notes shown.
 const MAX_NOTES: usize = 4000;
 
@@ -181,6 +187,8 @@ pub struct Updater {
     /// Versions already announced with a toast this session.
     announced: Vec<String>,
     restart: bool,
+    /// Installed by the setup: updated by a newer setup.
+    pub installed: bool,
 }
 
 pub fn running_version() -> Version {
@@ -195,7 +203,10 @@ impl Updater {
         if JUST_UPDATED.get().is_some() {
             u.notices.push(format!("Updated to Moseng's Backpack {}", u.current));
             if let Some(exe) = u.exe.clone() {
-                std::thread::spawn(move || up::clean_after_update(&exe));
+                std::thread::spawn(move || {
+                    up::clean_after_update(&exe);
+                    clean_setups();
+                });
             }
         }
         u
@@ -205,6 +216,7 @@ impl Updater {
         let api = std::env::var("BACKPACK_UPDATE_API").ok().filter(|s| !s.trim().is_empty());
         Self {
             dev: exe.as_deref().is_none_or(up::is_dev_build),
+            installed: exe.as_deref().is_some_and(up::is_installed),
             exe,
             config,
             config_path,
@@ -428,9 +440,14 @@ impl Updater {
         self.job = Some(Job { target, done, total, handle });
     }
 
-    /// Start the new exe (it waits for this one to quit) and close.
+    /// Start the new exe (it waits for this one to quit) and close; an
+    /// installed copy just closes (its setup is running and starts it again).
     fn relaunch(&mut self, ctx: &egui::Context) {
         let Some(exe) = &self.exe else { return };
+        if self.installed {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
         match std::process::Command::new(exe).arg(AFTER_UPDATE).arg(std::process::id().to_string()).spawn() {
             Ok(_) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Err(e) => self.notices.push(format!("Installed — restart Moseng's Backpack to use it ({e})")),
@@ -454,6 +471,9 @@ fn install_backpack(
     progress: &dyn Fn(u64, u64),
 ) -> Result<(String, Option<HassanFolder>), String> {
     let exe = exe.ok_or("a development build is not replaced — build it from the repo")?;
+    if up::is_installed(&exe) {
+        return run_setup(src, release, progress);
+    }
     let name = up::backpack_asset(&release.version).ok_or("the releases have no build for this platform")?;
     let staged = up::staged_exe(&exe);
     up::fetch_verified(src, release, &name, &staged, progress)?;
@@ -462,6 +482,39 @@ fn install_backpack(
         format!("replacing {}: {e}", exe.display())
     })?;
     Ok((format!("Moseng's Backpack {} installed — restarting", release.version), None))
+}
+
+/// An installed Backpack's update: the release's setup, downloaded to the
+/// temp folder and verified like the exe, started silently. It asks Windows
+/// for permission, closes this app, installs and starts the new one.
+fn run_setup(
+    src: &Source,
+    release: &Release,
+    progress: &dyn Fn(u64, u64),
+) -> Result<(String, Option<HassanFolder>), String> {
+    let name = up::setup_asset(&release.version).ok_or("the releases have no installer for this platform")?;
+    let setup = std::env::temp_dir().join(format!("{}-{name}", std::process::id()));
+    up::fetch_verified(src, release, &name, &setup, progress)?;
+    std::process::Command::new(&setup).args(SETUP_ARGS).spawn().map_err(|e| {
+        let _ = fs::remove_file(&setup);
+        format!("starting {name}: {e}")
+    })?;
+    Ok((format!("Installing Moseng's Backpack {} — Windows asks for permission", release.version), None))
+}
+
+/// Remove the setups updates left in the temp folder (`<pid>-MosengBackpack-…-setup.exe`).
+fn clean_setups() {
+    let Ok(entries) = fs::read_dir(std::env::temp_dir()) else { return };
+    for e in entries.flatten() {
+        let n = e.file_name().to_string_lossy().into_owned();
+        if let Some((pid, rest)) = n.split_once('-')
+            && pid.chars().all(|c| c.is_ascii_digit())
+            && rest.starts_with("MosengBackpack-")
+            && rest.ends_with("-setup.exe")
+        {
+            let _ = fs::remove_file(e.path());
+        }
+    }
 }
 
 fn install_hassan(
@@ -591,6 +644,13 @@ pub fn dialog(ctx: &egui::Context, pal: &Palette, u: &mut Updater) -> DialogActi
                     line(
                         ui,
                         "A build from a cargo target folder isn't replaced: pull and build, or use the release.",
+                        pal.muted,
+                    );
+                    ui.add_space(4.0);
+                } else if u.installed {
+                    line(
+                        ui,
+                        "Its setup installs it: Windows asks for permission, then Backpack closes and starts again.",
                         pal.muted,
                     );
                     ui.add_space(4.0);

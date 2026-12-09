@@ -1,11 +1,12 @@
-//! Updates from GitHub Releases: Moseng's Backpack itself (a portable exe)
-//! and Moseng's Hassan (the Houdini plugin's folder).
+//! Updates from GitHub Releases: Moseng's Backpack itself (the portable exe,
+//! or the setup for an installed copy) and Moseng's Hassan (the Houdini
+//! plugin's folder).
 //!
 //! A release is tagged `vMAJOR.MINOR.PATCH` and carries its files plus
 //! `SHA256SUMS.txt` (`<sha256>  <file name>` per line):
 //!
 //! ```text
-//! ansanclay/Moseng-Backpack       v0.2.0  MosengBackpack-0.2.0-windows-x64.exe  SHA256SUMS.txt
+//! ansanclay/Moseng-Backpack       v0.2.0  MosengBackpack-0.2.0-windows-x64.exe  MosengBackpack-0.2.0-setup.exe  SHA256SUMS.txt
 //! ansanclay/Backpack-for-Houdini  v0.2.0  MosengsHassan-0.2.0.zip               SHA256SUMS.txt
 //! ```
 //!
@@ -17,7 +18,8 @@
 //!
 //! Installing never touches the library, `settings.json`, the app's
 //! `app.ron`, sidecars or previews: the exe is swapped beside itself (the
-//! running one renamed aside, which Windows allows), and Hassan's folder is
+//! running one renamed aside, which Windows allows) — an installed one is
+//! left to its setup — and Hassan's folder is
 //! unpacked next to the old one and swapped by renaming (the previous
 //! version stays as `.<folder>.old` until the next update).
 
@@ -182,6 +184,12 @@ impl Release {
 /// for it).
 pub fn backpack_asset(v: &Version) -> Option<String> {
     if cfg!(all(windows, target_arch = "x86_64")) { Some(format!("MosengBackpack-{v}-windows-x64.exe")) } else { None }
+}
+
+/// The setup a release carries for an installed Backpack (`None`: no
+/// installer for this platform).
+pub fn setup_asset(v: &Version) -> Option<String> {
+    if cfg!(all(windows, target_arch = "x86_64")) { Some(format!("MosengBackpack-{v}-setup.exe")) } else { None }
 }
 
 /// The Hassan zip a release carries.
@@ -388,6 +396,13 @@ pub fn fetch_verified(
 /// told about releases but never replaced).
 pub fn is_dev_build(exe: &Path) -> bool {
     exe.ancestors().skip(1).take(4).any(|d| d.join("CACHEDIR.TAG").is_file() || d.join(".rustc_info.json").is_file())
+}
+
+/// True for an exe the setup installed (its uninstaller beside it): it is
+/// updated by running a newer setup, not by swapping the exe (Program Files
+/// is not writable without administrator rights).
+pub fn is_installed(exe: &Path) -> bool {
+    exe.parent().is_some_and(|d| d.join("unins000.exe").is_file())
 }
 
 /// Where a new exe is downloaded to: beside the running one (one volume, so
@@ -639,6 +654,9 @@ mod tests {
             // Another version's file is not picked.
             assert!(r.asset(&backpack_asset(&v("0.2.1")).unwrap()).is_none());
         }
+        if cfg!(all(windows, target_arch = "x86_64")) {
+            assert_eq!(setup_asset(&v("0.2.0")).unwrap(), "MosengBackpack-0.2.0-setup.exe");
+        }
         assert_eq!(hassan_asset(&v("v1.0.0")), "MosengsHassan-1.0.0.zip");
         let mut draft = j.clone();
         draft["draft"] = json!(true);
@@ -845,6 +863,16 @@ mod tests {
         assert!(is_dev_build(&target.join("release").join("backpack-app.exe")));
         assert!(is_dev_build(&target.join("release").join("deps").join("t.exe")));
         assert!(!is_dev_build(&tmp.path().join("Moseng Backpack").join("backpack.exe")));
+    }
+
+    #[test]
+    fn installed_copies_are_recognised() {
+        let tmp = tempfile::tempdir().unwrap();
+        let exe = tmp.path().join("MosengBackpack.exe");
+        fs::write(&exe, "exe").unwrap();
+        assert!(!is_installed(&exe));
+        fs::write(tmp.path().join("unins000.exe"), "uninstaller").unwrap();
+        assert!(is_installed(&exe));
     }
 
     fn hassan_zip(path: &Path, version: &str, top: Option<&str>, extra: &[(&str, &str)]) {
