@@ -1208,6 +1208,11 @@ impl eframe::App for BackpackApp {
             if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::K)) {
                 self.quick_open.toggle(&self.host);
             }
+            for (key, mode) in [(egui::Key::Num1, Mode::Assets), (egui::Key::Num2, Mode::Project)] {
+                if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, key)) && self.host.mode != mode {
+                    self.host.set_mode(mode);
+                }
+            }
             if self.overlay.is_open() && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
                 self.overlay.close();
             }
