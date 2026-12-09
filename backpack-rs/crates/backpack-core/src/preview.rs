@@ -192,12 +192,16 @@ pub fn thumbnail(img: RgbImage, max: u32) -> RgbImage {
 }
 
 /// JPEG quality 85, like the Python app's previews.
-pub fn save_jpeg(img: &RgbImage, path: &Path) -> bool {
+/// `img` as JPEG bytes (quality 85, what `save_jpeg` writes).
+pub fn encode_jpeg(img: &RgbImage) -> Option<Vec<u8>> {
     let mut buf = Vec::new();
     let enc = JpegEncoder::new_with_quality(&mut buf, 85);
-    if enc.write_image(img.as_raw(), img.width(), img.height(), ExtendedColorType::Rgb8).is_err() {
-        return false;
-    }
+    enc.write_image(img.as_raw(), img.width(), img.height(), ExtendedColorType::Rgb8).ok()?;
+    Some(buf)
+}
+
+pub fn save_jpeg(img: &RgbImage, path: &Path) -> bool {
+    let Some(buf) = encode_jpeg(img) else { return false };
     if let Some(dir) = path.parent()
         && fs::create_dir_all(dir).is_err()
     {

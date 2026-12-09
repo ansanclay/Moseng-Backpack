@@ -5,6 +5,7 @@
 //! cache and SQLite index, so the Rust and Python apps can share a library.
 //! No UI code lives here.
 
+pub mod deadline;
 pub mod downscale;
 pub mod filter;
 pub mod folder_model;
