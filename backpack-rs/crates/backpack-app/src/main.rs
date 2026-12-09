@@ -22,6 +22,7 @@ mod settings_ui;
 mod splash;
 mod theme;
 mod thumbs;
+mod update;
 mod util;
 mod watcher;
 mod widgets;
@@ -33,8 +34,11 @@ pub const ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
 fn main() -> eframe::Result {
     // Files dropped on the app's icon arrive as arguments; when the app is
     // already running it takes them over and this launch ends here.
+    let mut args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    // Restarted by an update: wait for the old process to quit first.
+    update::take_after_update(&mut args);
     let launch: Vec<std::path::PathBuf> =
-        std::env::args_os().skip(1).map(std::path::PathBuf::from).filter(|p| p.exists()).collect();
+        args.into_iter().map(std::path::PathBuf::from).filter(|p| p.exists()).collect();
     if !launch.is_empty() && instance::forward(instance::PORT, &launch) {
         return Ok(());
     }

@@ -28,3 +28,4 @@ pub mod scanner;
 pub mod seqname;
 pub mod settings;
 pub mod tags;
+pub mod update;

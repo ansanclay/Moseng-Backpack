@@ -122,6 +122,8 @@ pub struct BackpackApp {
     inbox: Option<std::sync::mpsc::Receiver<instance::Message>>,
     /// Last session's mode, restored once the last folder is open.
     saved_mode: Mode,
+    /// New releases of Backpack and Hassan (title-bar button, dialog).
+    updates: crate::update::Updater,
 }
 
 #[derive(Clone, Copy)]
@@ -487,6 +489,7 @@ impl BackpackApp {
             pending_import: launch,
             inbox: instance::listen(instance::PORT, cc.egui_ctx.clone()),
             saved_mode,
+            updates: crate::update::Updater::new(),
         }
     }
 
@@ -816,6 +819,10 @@ impl BackpackApp {
             {
                 self.host.emit(Event::ImportRequested(files));
             }
+            ui.add_space(6.0);
+            if crate::update::title_button(ui, &pal, &self.updates) {
+                self.updates.open = true;
+            }
             right_start = ui.min_rect().left();
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
@@ -979,7 +986,14 @@ impl BackpackApp {
 
     fn settings_window(&mut self, ctx: &egui::Context) {
         let Some(win) = &mut self.settings_window else { return };
-        match win.show(ctx, &self.host) {
+        let outcome = win.show(ctx, &self.host, &self.updates);
+        if win.take_check_now()
+            && let Some(config) = win.update_config()
+        {
+            self.updates.set_config(config.clone());
+            self.updates.check_now();
+        }
+        match outcome {
             Outcome::Open => {}
             Outcome::Cancelled => self.settings_window = None,
             Outcome::ResetMetadata => self.host.start_reset_metadata(),
@@ -994,6 +1008,9 @@ impl BackpackApp {
                         Ok(_) => self.host.bot.iter().for_each(|b| b.reload()),
                         Err(e) => self.host.notify(format!("Saving the Deadline bot settings failed: {e}")),
                     }
+                }
+                if let Some(config) = win.update_config() {
+                    self.updates.set_config(config.clone());
                 }
                 let old_drive = self.host.settings.drive_letter.clone();
                 win.apply_to(&mut self.host.settings);
@@ -1194,6 +1211,7 @@ impl eframe::App for BackpackApp {
         let blocked = ctx.text_edit_focused()
             || self.splash.is_some()
             || self.settings_window.is_some()
+            || self.updates.open
             || self.quick_open.is_open();
         if blocked {
             return;
@@ -1218,6 +1236,10 @@ impl eframe::App for BackpackApp {
             ctx.request_repaint();
         }
         self.host.begin_frame();
+        self.updates.poll(&ctx);
+        for notice in self.updates.take_notices() {
+            self.host.notify(notice);
+        }
         // Files dropped on the app's icon while it runs: bring the window up.
         // A notice (a Houdini cook finished): show it, read the project again.
         if let Some(rx) = &self.inbox {
@@ -1228,6 +1250,12 @@ impl eframe::App for BackpackApp {
                     instance::Message::Notice(text) => {
                         self.host.notify(text);
                         self.host.pipe.rescan(&ctx);
+                    }
+                    instance::Message::Updates => {
+                        self.updates.open = true;
+                        self.updates.check_now();
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                     }
                 }
             }
@@ -1282,6 +1310,15 @@ impl eframe::App for BackpackApp {
             self.drop_overlay(&ctx);
             self.toast(&ctx);
             self.settings_window(&ctx);
+            if self.updates.open
+                && self.settings_window.is_none()
+                && let crate::update::DialogAction::OpenSettings = crate::update::dialog(&ctx, &pal, &mut self.updates)
+            {
+                self.open_settings();
+                if let Some(win) = &mut self.settings_window {
+                    win.show_updates_page();
+                }
+            }
             if self.host.request_settings {
                 self.host.request_settings = false;
                 self.open_settings();

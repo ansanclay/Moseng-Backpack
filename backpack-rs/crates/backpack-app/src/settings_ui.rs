@@ -1,7 +1,7 @@
 //! The Settings dialog — General (drive, Quixel, keep panels), Project
 //! (active project, new-project template), Appearance (theme, the three
-//! colours, font), Deadline (the Telegram bot) and Advanced (Reset
-//! Metadata, debug logging).
+//! colours, font), Deadline (the Telegram bot), Updates (`update.rs`) and
+//! Advanced (Reset Metadata, debug logging).
 
 use backpack_core::deadline::{self, BotConfig};
 use backpack_core::meta;
@@ -13,6 +13,7 @@ use crate::host::Host;
 use crate::icons::Icon;
 use crate::platform::{self, DriveInfo};
 use crate::theme::{self, FONT_FAMILIES, Palette, ThemeMode};
+use crate::update::{UpdateConfig, Updater};
 use crate::widgets::{Kind, Seg, button, caption, check_row, modal, modal_title, radio_row, segmented};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -21,14 +22,16 @@ enum Page {
     Project,
     Appearance,
     Deadline,
+    Updates,
     Advanced,
 }
 
-const PAGES: [(Page, &str); 5] = [
+const PAGES: [(Page, &str); 6] = [
     (Page::General, "General"),
     (Page::Project, "Project"),
     (Page::Appearance, "Appearance"),
     (Page::Deadline, "Deadline"),
+    (Page::Updates, "Updates"),
     (Page::Advanced, "Advanced"),
 ];
 
@@ -64,6 +67,10 @@ pub struct SettingsWindow {
     bot_every: u64,
     /// Asking to confirm "Reset Metadata": the number of sidecars it deletes.
     confirm_reset: Option<usize>,
+    /// The update settings being edited (taken from the updater when shown).
+    updates: Option<UpdateConfig>,
+    /// "Check now" was pressed on the Updates page.
+    check_now: bool,
 }
 
 fn color(hex: &str, fallback: Color32) -> Color32 {
@@ -118,6 +125,8 @@ impl SettingsWindow {
             bot_every: bot.every_minutes,
             bot,
             confirm_reset: None,
+            updates: None,
+            check_now: false,
         }
     }
 
@@ -131,6 +140,19 @@ impl SettingsWindow {
             token,
             self.bot_every,
         ))
+    }
+
+    pub fn show_updates_page(&mut self) {
+        self.page = Page::Updates;
+    }
+
+    /// The edited update settings (`None` until the dialog was drawn).
+    pub fn update_config(&self) -> Option<&UpdateConfig> {
+        self.updates.as_ref()
+    }
+
+    pub fn take_check_now(&mut self) -> bool {
+        std::mem::take(&mut self.check_now)
     }
 
     /// The theme chosen in the dialog (kept in the app's own state).
@@ -152,8 +174,9 @@ impl SettingsWindow {
         s.project_template = self.template.lines().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
     }
 
-    pub fn show(&mut self, ctx: &egui::Context, host: &Host) -> Outcome {
+    pub fn show(&mut self, ctx: &egui::Context, host: &Host, updater: &Updater) -> Outcome {
         let pal = host.palette;
+        self.updates.get_or_insert_with(|| updater.config.clone());
         let mut outcome = Outcome::Open;
         let dialog = modal(ctx, &pal, Id::new("settings"), 480.0, |ui| {
             modal_title(ui, &pal, "Settings");
@@ -168,6 +191,11 @@ impl SettingsWindow {
                 Page::Project => self.project(ui, &pal, host),
                 Page::Appearance => self.appearance(ui, &pal),
                 Page::Deadline => self.deadline(ui, &pal, host),
+                Page::Updates => {
+                    if let Some(cfg) = &mut self.updates {
+                        self.check_now |= crate::update::settings_page(ui, &pal, cfg, updater);
+                    }
+                }
                 Page::Advanced => self.advanced(ui, &pal, host),
             });
             ui.add_space(4.0);

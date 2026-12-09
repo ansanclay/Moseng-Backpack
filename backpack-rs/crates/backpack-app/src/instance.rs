@@ -9,8 +9,10 @@
 //! nothing is copied until Import is pressed.
 //!
 //! Moseng's Hassan uses the same door to say a cache finished (`{"notice":
-//! "…"}`): the app shows the line and reads the open project again. So a
-//! local client can't do more than fill the Importer or show a notice.
+//! "…"}`): the app shows the line and reads the open project again; and that
+//! it saw a new release (`{"updates": …}`): the Updates dialog opens. So a
+//! local client can't do more than fill the Importer, show a notice or open
+//! that dialog.
 
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
@@ -34,6 +36,8 @@ pub enum Message {
     Paths(Vec<PathBuf>),
     /// Something finished elsewhere (a Houdini cook).
     Notice(String),
+    /// Moseng's Hassan saw a new release: show the Updates dialog.
+    Updates,
 }
 
 fn addr(port: u16) -> SocketAddr {
@@ -87,6 +91,7 @@ fn serve(mut stream: TcpStream) -> Option<Message> {
     let mut buf = Vec::new();
     (&mut stream).take(MAX_BYTES).read_to_end(&mut buf).ok()?;
     let message = match serde_json::from_slice(&buf).ok()? {
+        serde_json::Value::Object(o) if o.get("updates").is_some() => Message::Updates,
         serde_json::Value::Object(o) => {
             let text = o.get("notice")?.as_str()?.trim();
             if text.is_empty() {
@@ -145,6 +150,9 @@ mod tests {
         let long = format!(r#"{{"notice": "{}"}}"#, "x".repeat(1000));
         assert!(send_notice(port, long.as_bytes()));
         assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), Message::Notice("x".repeat(MAX_NOTICE)));
+        // Hassan saw a release: the Updates dialog opens (nothing installs by itself).
+        assert!(send_notice(port, br#"{"updates": "hassan"}"#));
+        assert_eq!(rx.recv_timeout(Duration::from_secs(2)).unwrap(), Message::Updates);
         // Anything else is refused.
         assert!(!send_notice(port, br#"{"open": "C:/evil.exe"}"#));
         assert!(!send_notice(port, b"42"));
