@@ -233,6 +233,8 @@ pub struct Job {
 }
 
 const NOTICE_TTL: Duration = Duration::from_secs(6);
+/// How many projects the recent list keeps.
+const RECENT_PROJECTS: usize = 8;
 const IMAGE_HEAD_EXTS: &[&str] = &[".png", ".jpg", ".jpeg", ".bmp", ".tga", ".tif", ".tiff", ".exr", ".hdr"];
 
 pub fn now_secs() -> f64 {
@@ -253,6 +255,9 @@ pub struct Host {
     pub library: Option<FolderNode>,
     pub project_root: Option<PathBuf>,
     pub project: Option<FolderNode>,
+    /// Projects opened lately, the latest first (kept in the app's own
+    /// state, like the layout).
+    pub recent_projects: Vec<PathBuf>,
     /// Explorer instances by key (public so an Explorer can read its pane
     /// while drawing thumbnails from `thumbs`).
     pub panes: BTreeMap<String, Pane>,
@@ -310,6 +315,7 @@ impl Host {
             library: None,
             project_root: None,
             project: None,
+            recent_projects: Vec::new(),
             panes: BTreeMap::new(),
             active_explorer: PRIMARY.to_string(),
             mode: Mode::Assets,
@@ -567,6 +573,7 @@ impl Host {
     pub fn restore_project(&mut self) {
         if self.has_project_to_restore() {
             let project = PathBuf::from(&self.settings.project_root);
+            self.remember_project(&project);
             self.project = Some(folder_model::build_project_tree(&project));
             root::set_project_root(Some(project.clone()));
             self.pipe.open(Some(&project), &self.ctx);
@@ -643,6 +650,7 @@ impl Host {
     }
 
     pub fn open_project(&mut self, path: PathBuf) {
+        self.remember_project(&path);
         self.project = Some(folder_model::build_project_tree(&path));
         self.settings.project_root = path.to_string_lossy().into_owned();
         root::set_project_root(Some(path.clone()));
@@ -653,6 +661,20 @@ impl Host {
         // A project just opened: show it in the Project Browser.
         self.set_mode(Mode::Project);
         self.emit(Event::ProjectChanged);
+    }
+
+    /// Put a project first in the recent list.
+    pub fn remember_project(&mut self, path: &Path) {
+        let key = |p: &Path| pyfs::normcase(&p.to_string_lossy());
+        let path_key = key(path);
+        self.recent_projects.retain(|p| key(p) != path_key);
+        self.recent_projects.insert(0, path.to_path_buf());
+        self.recent_projects.truncate(RECENT_PROJECTS);
+    }
+
+    /// Forget a recent project (its folder is gone).
+    pub fn forget_project(&mut self, path: &Path) {
+        self.recent_projects.retain(|p| p != path);
     }
 
     pub fn new_project(&mut self, parent: &Path, name: &str) -> Result<(), String> {
@@ -1638,6 +1660,22 @@ mod tests {
         // …and unwiring its only source empties it.
         h.set_edge("library", "explorer#2", Port::Address, false);
         assert!(h.pane("explorer#2").unwrap().location.is_none());
+    }
+
+    #[test]
+    fn recent_projects_latest_first_without_repeats() {
+        let mut h = host();
+        for p in ["J:/P/a", "J:/P/b", "j:/p/A", "J:/P/c"] {
+            h.remember_project(Path::new(p));
+        }
+        assert_eq!(h.recent_projects, ["J:/P/c", "j:/p/A", "J:/P/b"].map(PathBuf::from));
+        for i in 0..20 {
+            h.remember_project(&PathBuf::from(format!("J:/P/{i}")));
+        }
+        assert_eq!(h.recent_projects.len(), RECENT_PROJECTS);
+        assert_eq!(h.recent_projects[0], PathBuf::from("J:/P/19"));
+        h.forget_project(Path::new("J:/P/19"));
+        assert_eq!(h.recent_projects[0], PathBuf::from("J:/P/18"));
     }
 
     #[test]

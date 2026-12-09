@@ -132,7 +132,8 @@ Browser are no longer in the default layout (the Window menu still has them).
 Built-in extensions:
 
 * **Library** — the BACKPACK folder tree, user sub-folders.
-* **Projects** — open / scaffold a project from the template.
+* **Projects** — open / scaffold a project from the template; the last 8
+  projects opened are listed when none is open and under *Recent* otherwise.
 * **Filter** — resolution rows, *All / Complete sets only*, and tag rows
   (✓ = on) with a virtual *Favorites* tag, a tag search and *Top / A–Z*
   order; what is filtering is summed up at the top with *Clear*. Hovering a
@@ -504,6 +505,7 @@ Moseng's Backpack을 Rust로 다시 만든 버전입니다. **Explorer가 호스
 * **모드(Assets / Project)**: 상단 바 또는 Ctrl+1 / Ctrl+2로 전환합니다. Assets는 Library가 BACKPACK 폴더 트리, Explorer가 그
   폴더를 보여 주고, Project는 Library 탭이 프로젝트(맨 위 *Project Browser* 줄 + 프로젝트 폴더 트리)를,
   Explorer 탭이 Project Browser를(트리에서 폴더를 고르면 그 폴더의 파일을) 보여 줍니다. 탭 이름은 그대로입니다.
+  최근에 연 프로젝트 8개는 프로젝트가 닫혀 있을 때 목록으로, 열려 있을 때 *Recent* 버튼으로 바로 열 수 있습니다.
 * **Media Player**: EXR·PNG 시퀀스 재생(레이어/AOV, 버전 나란히 비교, 스크러빙, Space·←·→).
 * **Houdini 연동(프로토콜 2, Moseng's Hassan의 `pipeline` 브랜치)**: Houdini에 열린 씬을 인식해 다음
   버전으로 저장하고, 버전을 Houdini에서 열고, 캐시를 `/obj` 또는 **Solaris `/stage`**(Reference·Volume·

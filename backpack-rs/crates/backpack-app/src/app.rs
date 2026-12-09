@@ -62,6 +62,7 @@ const WIRING_KEY: &str = "panel_wiring_v1";
 const THEME_KEY: &str = "theme_v1";
 /// Assets or Project mode.
 const MODE_KEY: &str = "app_mode_v1";
+const RECENT_KEY: &str = "recent_projects_v1";
 /// Panels the first Library / Explorer show in Project mode — not in the
 /// default layout (still in the Window menu, e.g. beside Assets mode).
 const MODE_PANELS: [&str; 2] = ["projects", "pipeline"];
@@ -449,6 +450,7 @@ impl BackpackApp {
         let mut host = Host::new(&cc.egui_ctx, settings, mode);
         host.palette.apply(&cc.egui_ctx);
         host.bot = Some(crate::deadline_bot::Bot::start(&cc.egui_ctx));
+        host.recent_projects = cc.storage.and_then(|s| eframe::get_value(s, RECENT_KEY)).unwrap_or_default();
         let mut splash = Splash::new(&cc.egui_ctx);
         splash.set_status("Preparing workspace…", 0.15);
         Self {
@@ -1260,6 +1262,7 @@ impl eframe::App for BackpackApp {
             eframe::set_value(storage, WIRING_KEY, &self.host.edges());
             eframe::set_value(storage, THEME_KEY, &self.host.theme);
             eframe::set_value(storage, MODE_KEY, &self.host.mode);
+            eframe::set_value(storage, RECENT_KEY, &self.host.recent_projects);
             if let Some(card) = self.panels.iter().find(|p| p.key == PRIMARY).and_then(|p| p.ext.card_size()) {
                 self.host.settings.grid_card_size = card as i64;
             }
