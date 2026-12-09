@@ -290,6 +290,8 @@ pub struct Host {
     pub pipe: crate::pipe::Pipeline,
     /// A running Moseng's Hassan.
     pub hou: crate::hou::HoudiniLink,
+    /// The Deadline Telegram bot (started by the app, not in tests).
+    pub bot: Option<crate::deadline_bot::Bot>,
     events: Vec<Event>,
     scan_gen: u64,
     scan_tx: Sender<ScanMsg>,
@@ -327,6 +329,7 @@ impl Host {
             request_settings: false,
             pipe: crate::pipe::Pipeline::default(),
             hou: crate::hou::HoudiniLink::default(),
+            bot: None,
             events: Vec::new(),
             scan_gen: 0,
             scan_tx,

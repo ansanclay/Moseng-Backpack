@@ -121,8 +121,9 @@ impl Extension for Projects {
         // whose files the Explorer shows instead.
         let browsing = host.mode == Mode::Project && !host.project_files;
         let row = Row { icon: Some(Icon::Film), label: "Project Browser", selected: browsing, ..Default::default() };
-        let to_browser =
-            list_row(ui, &pal, (me, "browser"), row).on_hover_text("Shots, scene versions, caches and renders").clicked();
+        let to_browser = list_row(ui, &pal, (me, "browser"), row)
+            .on_hover_text("Shots, scene versions, caches and renders")
+            .clicked();
         ui.add_space(2.0);
         let current = if browsing { None } else { host.source_selection(me).map(Path::to_path_buf) };
         let action = folder_tree(ui, &pal, tree, current.as_deref(), me, false);

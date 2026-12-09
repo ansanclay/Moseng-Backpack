@@ -92,6 +92,32 @@ pub fn local_hms() -> String {
     format!("{:02}:{:02}:{:02}", secs / 3600 % 24, secs / 60 % 60, secs % 60)
 }
 
+/// The local wall clock as `deadline::civil` seconds (Deadline's times are
+/// local).
+#[cfg(windows)]
+pub fn local_civil() -> i64 {
+    use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+    // SAFETY: GetLocalTime only writes the SYSTEMTIME it is given.
+    let t = unsafe {
+        let mut t = std::mem::zeroed();
+        GetLocalTime(&mut t);
+        t
+    };
+    backpack_core::deadline::civil(
+        t.wYear as i64,
+        t.wMonth as u32,
+        t.wDay as u32,
+        t.wHour as u32,
+        t.wMinute as u32,
+        t.wSecond as u32,
+    )
+}
+
+#[cfg(not(windows))]
+pub fn local_civil() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
 /// Seconds since 1970 (UTC) as local `YYYY-MM-DD HH:MM`.
 #[cfg(windows)]
 pub fn local_datetime(epoch: f64) -> String {

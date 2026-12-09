@@ -200,7 +200,8 @@ app's own sidecar / preview writes never trigger it.
 
 **Settings** has the Python dialog's tabs: *General* (drive, Quixel, keep
 panels), *Project* (active project, new-project template), *Appearance*
-(theme, the primary / secondary / background colours, font family and size) and
+(theme, the primary / secondary / background colours, font family and size),
+*Deadline* (the Telegram bot, below; not in the Python app) and
 *Advanced* (*Reset Metadata…* — deletes every sidecar under `BACKPACK/cache/JSON`
 after confirmation — and *Debug mode*, which logs to the console and
 `~/.moseng_backpack/debug.log`).
@@ -268,6 +269,23 @@ m), a Material Library with the Atlas material for the chosen renderer
 (translucency as thin-walled subsurface) — followed by a Point Instancer
 whose prototypes are picked by the point attribute `s@variant` (`"Var3"`),
 with example points in its internal SOP.
+
+**Deadline on Telegram** (`deadline_bot.rs`, `backpack-core/src/deadline.rs`)
+— while Backpack is open, a background thread runs the Deadline Telegram bot
+of Moseng's Hassan (`tools/deadline_telegram.py`, same words, same settings
+file `~/.moseng_hassan/telegram.json`): `/status` gives each active job's
+frames left and estimated time by batch, `/every <min>` the summary interval
+while something renders, and a job that completes is announced with its last
+frame (newest image in its output folder, or one level down for AOV layers,
+≤1280 px JPEG), one that fails with a pointer to the Monitor. *Settings →
+Deadline* switches it on, takes the @BotFather token (masked) and the
+interval, shows its state (bot name, registered chats, last look at Deadline)
+and can send the summary now; the first chat to send `/start` gets the
+messages. Deadline is asked through `deadlinecommand` (`DEADLINE_PATH`) every
+30 s; Telegram is long-polled with `ureq`. Only one program can read a bot's
+messages, so the file's `"backpack": true` makes Hassan's script refuse to
+start (a 409 from Telegram shows as "another program is reading this bot").
+`BACKPACK_TELEGRAM_API` points the bot at a stand-in server for tests.
 
 ## Look
 
@@ -495,6 +513,14 @@ Moseng's Backpack을 Rust로 다시 만든 버전입니다. **Explorer가 호스
 * **Quixel 3D 식물**: 식물 폴더 하나가 카드 하나입니다. Houdini 패널에서 LOD를 고르고 *Build plant in
   Solaris*를 누르면 `/stage/<식물>` 서브넷(모든 Var 프로토타입, `lod` 파라미터로 전체 LOD 변경, 빌보드 LOD는
   Billboard 머티리얼)과 `s@variant`로 프로토타입을 고르는 Point Instancer가 만들어집니다.
+* **Deadline 텔레그램 알림**: Backpack이 켜져 있는 동안 백그라운드에서 Moseng's Hassan의 Deadline 봇
+  (`tools/deadline_telegram.py`와 같은 메시지, 같은 설정 파일 `~/.moseng_hassan/telegram.json`)을 돌립니다.
+  `/status`는 진행 중인 잡의 남은 프레임과 예상 시간을, `/every <분>`은 렌더 중 요약 간격을 바꾸고, 잡이
+  끝나면 마지막 프레임 사진과 함께, 실패하면 바로 알려 줍니다. *Settings → Deadline*에서 켜고 @BotFather
+  토큰(가려서 표시)과 간격을 넣으며, 상태(봇 이름, 등록된 채팅, 마지막 Deadline 확인 시각)를 보고 요약을
+  바로 보낼 수 있습니다. 봇에게 처음 `/start`를 보낸 채팅이 메시지를 받습니다. 텔레그램은 한 봇의 메시지를
+  한 프로그램만 읽을 수 있으므로, Backpack이 돌리는 동안(`"backpack": true`) Hassan 스크립트는 시작을
+  거부합니다.
 * **Sequence Namer**: PNG·EXR 시퀀스(몇 장~수천 장)와 그 폴더의 이름을 한 번에 바꿉니다. 폴더를 고르면
   이름 조각이 칩으로 나오고, 칩을 눌러 지우면 모든 프레임에서 그 부분이 빠집니다
   (`261109_Sequence_in_fin_00123` → `Sequence_in_00123`). 찾기 → 바꾸기도 됩니다. 프레임 번호와 확장자는
@@ -518,6 +544,6 @@ Moseng's Backpack을 Rust로 다시 만든 버전입니다. **Explorer가 호스
   작업표시줄 버튼 위로 끌고 가면 창이 앞으로 나오므로 그 창에 놓으면 됩니다.
 * Explorer에서 Delete 키 또는 우클릭 → Delete로 선택 항목을 휴지통으로 보냅니다(확인 후, 사이드카 포함).
 * 열린 폴더의 파일이 바뀌면 0.7초 뒤 자동으로 다시 읽습니다. 설정 창은 Python과 같은 4개 탭
-  (General·Project·Appearance·Advanced)이며, Advanced 탭의 *Reset Metadata…*는 확인 후
+  (General·Project·Appearance·Advanced)에 Deadline 탭(텔레그램 봇)이 더해졌으며, Advanced 탭의 *Reset Metadata…*는 확인 후
   `BACKPACK/cache/JSON`의 사이드카를 모두 삭제합니다.
 * Python과 의도적으로 다른 점과 아직 이식하지 않은 기능은 위 영문 섹션에 정리되어 있습니다.

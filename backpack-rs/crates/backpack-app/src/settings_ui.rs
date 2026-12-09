@@ -1,11 +1,14 @@
 //! The Settings dialog — General (drive, Quixel, keep panels), Project
 //! (active project, new-project template), Appearance (theme, the three
-//! colours, font) and Advanced (Reset Metadata, debug logging).
+//! colours, font), Deadline (the Telegram bot) and Advanced (Reset
+//! Metadata, debug logging).
 
+use backpack_core::deadline::{self, BotConfig};
 use backpack_core::meta;
 use backpack_core::settings::{AppSettings, DEFAULT_PROJECT_TEMPLATE};
 use egui::{Color32, Id, RichText, Stroke, Ui};
 
+use crate::deadline_bot::State;
 use crate::host::Host;
 use crate::icons::Icon;
 use crate::platform::{self, DriveInfo};
@@ -17,13 +20,15 @@ enum Page {
     General,
     Project,
     Appearance,
+    Deadline,
     Advanced,
 }
 
-const PAGES: [(Page, &str); 4] = [
+const PAGES: [(Page, &str); 5] = [
     (Page::General, "General"),
     (Page::Project, "Project"),
     (Page::Appearance, "Appearance"),
+    (Page::Deadline, "Deadline"),
     (Page::Advanced, "Advanced"),
 ];
 
@@ -51,6 +56,12 @@ pub struct SettingsWindow {
     font_family: String,
     font_size: i64,
     debug: bool,
+    /// The Deadline bot's settings as the file had them when the dialog
+    /// opened (they live in ~/.moseng_hassan/telegram.json, not settings.json).
+    bot: BotConfig,
+    bot_on: bool,
+    bot_token: String,
+    bot_every: u64,
     /// Asking to confirm "Reset Metadata": the number of sidecars it deletes.
     confirm_reset: Option<usize>,
 }
@@ -75,8 +86,19 @@ fn group(ui: &mut Ui, pal: &Palette, title: &str, add: impl FnOnce(&mut Ui)) {
     ui.add_space(12.0);
 }
 
+/// `123456:ABC…` as @BotFather hands it out.
+fn looks_like_token(token: &str) -> bool {
+    token.split_once(':').is_some_and(|(id, key)| {
+        !id.is_empty()
+            && id.bytes().all(|b| b.is_ascii_digit())
+            && key.len() >= 20
+            && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    })
+}
+
 impl SettingsWindow {
     pub fn new(s: &AppSettings, theme: ThemeMode) -> Self {
+        let bot = BotConfig::load(&deadline::bot_config_path());
         Self {
             page: Page::General,
             drive: s.drive_letter.trim().trim_end_matches(':').to_string(),
@@ -91,8 +113,24 @@ impl SettingsWindow {
             font_family: s.font_family.clone(),
             font_size: s.font_size.clamp(8, 16),
             debug: s.debug_mode,
+            bot_on: bot.backpack,
+            bot_token: bot.token.clone(),
+            bot_every: bot.every_minutes,
+            bot,
             confirm_reset: None,
         }
+    }
+
+    /// The Deadline bot's settings, if edited: (on, token, minutes between
+    /// summaries). The chats stay as the bot registered them.
+    pub fn edited_bot(&self) -> Option<(bool, String, u64)> {
+        let token = self.bot_token.trim().to_string();
+        let b = &self.bot;
+        (self.bot_on != b.backpack || token != b.token || self.bot_every != b.every_minutes).then_some((
+            self.bot_on,
+            token,
+            self.bot_every,
+        ))
     }
 
     /// The theme chosen in the dialog (kept in the app's own state).
@@ -129,6 +167,7 @@ impl SettingsWindow {
                 Page::General => self.general(ui, &pal),
                 Page::Project => self.project(ui, &pal, host),
                 Page::Appearance => self.appearance(ui, &pal),
+                Page::Deadline => self.deadline(ui, &pal, host),
                 Page::Advanced => self.advanced(ui, &pal, host),
             });
             ui.add_space(4.0);
@@ -281,6 +320,85 @@ impl SettingsWindow {
                 ui.add(egui::DragValue::new(&mut self.font_size).range(8..=16));
                 ui.end_row();
             });
+        });
+    }
+
+    fn deadline(&mut self, ui: &mut Ui, pal: &Palette, host: &Host) {
+        let hint = |ui: &mut Ui, text: &str| ui.label(RichText::new(text).size(11.5).color(pal.muted));
+        group(ui, pal, "Telegram bot", |ui| {
+            check_row(ui, pal, "deadline-bot", "Run the Deadline bot while Backpack is open", &mut self.bot_on);
+            hint(
+                ui,
+                "Tells in Telegram how the Deadline jobs are going (frames left, estimated time) when asked, \
+                 every few minutes while something renders, and as soon as a job completes (with its last \
+                 frame) or fails.",
+            );
+            ui.add_space(8.0);
+            egui::Grid::new("settings-bot").num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
+                ui.label(RichText::new("Bot token").color(pal.text_2));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.bot_token)
+                        .password(true)
+                        .hint_text("123456:ABC… from @BotFather")
+                        .desired_width(ui.available_width())
+                        .margin(egui::Margin::symmetric(8, 6)),
+                );
+                ui.end_row();
+                ui.label(RichText::new("Summary every").color(pal.text_2));
+                ui.horizontal(|ui| {
+                    ui.add(egui::DragValue::new(&mut self.bot_every).range(0..=1440).suffix(" min"));
+                    hint(ui, "while jobs render (0: off)");
+                });
+                ui.end_row();
+            });
+            let token = self.bot_token.trim();
+            if !token.is_empty() && !looks_like_token(token) {
+                ui.label(
+                    RichText::new("That does not look like a bot token (123456:ABC…).").size(11.5).color(pal.warn),
+                );
+            }
+        });
+        group(ui, pal, "Status", |ui| {
+            let status = host.bot.as_ref().map(|b| b.status()).unwrap_or_default();
+            let (text, tone) = match &status.state {
+                State::Off => ("Off".to_string(), pal.muted),
+                State::NoToken => ("On, but needs the bot token".to_string(), pal.warn),
+                State::Connecting => ("Connecting to Telegram…".to_string(), pal.text_2),
+                State::Running if status.chats == 0 => {
+                    (format!("Running as @{}: send /start to it in Telegram", status.bot), pal.warn)
+                }
+                State::Running => {
+                    let chats =
+                        if status.chats == 1 { "1 chat".to_string() } else { format!("{} chats", status.chats) };
+                    (format!("Running as @{} · {chats}", status.bot), pal.ok)
+                }
+                State::Failed(why) => (why.clone(), pal.danger),
+            };
+            ui.label(RichText::new(text).color(tone));
+            if !status.looked.is_empty() {
+                hint(ui, &format!("Deadline at {}: {} active or pending job(s)", status.looked, status.jobs));
+            }
+            if let Some(problem) = &status.problem {
+                ui.label(RichText::new(problem).size(11.5).color(pal.warn));
+            }
+            ui.add_space(6.0);
+            let can = status.state == State::Running && status.chats > 0;
+            let r = ui.add_enabled_ui(can, |ui| button(ui, pal, Kind::Outline, None, "Send summary now")).inner;
+            if r.clicked()
+                && let Some(bot) = &host.bot
+            {
+                bot.send_now();
+            }
+        });
+        group(ui, pal, "Setting it up", |ui| {
+            hint(
+                ui,
+                "1. In Telegram, create a bot with @BotFather and paste its token above.\n\
+                 2. Save, then send /start to the bot: the first chat to do so gets its messages.\n\
+                 3. /status for the summary now, /every 30 to change the interval.\n\
+                 Only one program can run the bot: stop Hassan's tools/deadline_telegram.py while \
+                 Backpack runs it. The settings are shared with it (~/.moseng_hassan/telegram.json).",
+            );
         });
     }
 

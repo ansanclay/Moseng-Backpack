@@ -6,6 +6,7 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use backpack_core::deadline::{self, BotConfig};
 use backpack_core::settings::AppSettings;
 use egui::{Color32, Rect, RichText, Stroke, Ui};
 use egui_dock::tab_viewer::OnCloseResponse;
@@ -24,8 +25,7 @@ use crate::settings_ui::{Outcome, SettingsWindow};
 use crate::splash::Splash;
 use crate::theme::{self, Palette, ThemeMode, mix};
 use crate::widgets::{
-    Kind, Row, Seg, button, caption, divider, empty_state, fade, list_row, menu, menu_item, segmented,
-    segmented_width,
+    Kind, Row, Seg, button, caption, divider, empty_state, fade, list_row, menu, menu_item, segmented, segmented_width,
 };
 use crate::wiring::{self, Edge};
 
@@ -446,8 +446,9 @@ impl BackpackApp {
         let settings = AppSettings::load();
         theme::install_fonts(&cc.egui_ctx, &settings.font_family, settings.font_size);
         let mode: ThemeMode = cc.storage.and_then(|s| eframe::get_value(s, THEME_KEY)).unwrap_or_default();
-        let host = Host::new(&cc.egui_ctx, settings, mode);
+        let mut host = Host::new(&cc.egui_ctx, settings, mode);
         host.palette.apply(&cc.egui_ctx);
+        host.bot = Some(crate::deadline_bot::Bot::start(&cc.egui_ctx));
         let mut splash = Splash::new(&cc.egui_ctx);
         splash.set_status("Preparing workspace…", 0.15);
         Self {
@@ -939,6 +940,17 @@ impl BackpackApp {
             Outcome::Cancelled => self.settings_window = None,
             Outcome::ResetMetadata => self.host.start_reset_metadata(),
             Outcome::Saved => {
+                if let Some((on, token, every)) = win.edited_bot() {
+                    let saved = BotConfig::update(&deadline::bot_config_path(), |c| {
+                        c.backpack = on;
+                        c.token = token;
+                        c.every_minutes = every;
+                    });
+                    match saved {
+                        Ok(_) => self.host.bot.iter().for_each(|b| b.reload()),
+                        Err(e) => self.host.notify(format!("Saving the Deadline bot settings failed: {e}")),
+                    }
+                }
                 let old_drive = self.host.settings.drive_letter.clone();
                 win.apply_to(&mut self.host.settings);
                 self.host.theme = win.theme();

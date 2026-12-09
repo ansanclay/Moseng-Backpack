@@ -273,11 +273,7 @@ pub fn progress(tasks: &[Record], now: i64) -> Progress {
 
 /// Python's `html.escape`.
 pub fn escape(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#x27;")
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;").replace('\'', "&#x27;")
 }
 
 /// `42초`, `2분`, `3시간 7분`.
@@ -387,7 +383,8 @@ pub fn finished(farm: &dyn Farm, ids: &[String]) -> io::Result<Vec<Finished>> {
                 out.push(Finished { text, completed: true, outputs });
             }
             "Failed" => {
-                let text = format!("❌ 실패: <b>{}</b>{place}\nDeadline Monitor에서 오류 보고서를 확인하세요.", name(&j));
+                let text =
+                    format!("❌ 실패: <b>{}</b>{place}\nDeadline Monitor에서 오류 보고서를 확인하세요.", name(&j));
                 out.push(Finished { text, completed: false, outputs });
             }
             _ => {}
@@ -511,19 +508,31 @@ mod tests {
     impl Fake {
         fn jobs() -> Vec<(&'static str, &'static str, &'static str, &'static str, Vec<String>)> {
             vec![
-                ("A", "Active", "shot_render v003", "SH010", vec![
-                    task(0, "Completed", "1001-1010", "00:10:00", "", "0 %", ""),
-                    task(1, "Completed", "1011-1020", "00:12:00", "", "0 %", ""),
-                    task(2, "Rendering", "1021-1030", "", "Dec 09/26  19:55:00", "0 %", "w1"),
-                    task(3, "Rendering", "1031-1040", "", "Dec 09/26  19:58:00", "0 %", "w2"),
-                    task(4, "Queued", "1041-1050", "", "", "0 %", ""),
-                    task(5, "Queued", "1051-1060", "", "", "0 %", ""),
-                ]),
-                ("B", "Active", "fx_cache v2", "", vec![
-                    task(0, "Rendering", "1-5", "", "Dec 09/26  19:50:00", "25 %", "w3"),
-                    task(1, "Queued", "6-10", "", "", "0 %", ""),
-                    task(2, "Failed", "11-15", "", "", "0 %", ""),
-                ]),
+                (
+                    "A",
+                    "Active",
+                    "shot_render v003",
+                    "SH010",
+                    vec![
+                        task(0, "Completed", "1001-1010", "00:10:00", "", "0 %", ""),
+                        task(1, "Completed", "1011-1020", "00:12:00", "", "0 %", ""),
+                        task(2, "Rendering", "1021-1030", "", "Dec 09/26  19:55:00", "0 %", "w1"),
+                        task(3, "Rendering", "1031-1040", "", "Dec 09/26  19:58:00", "0 %", "w2"),
+                        task(4, "Queued", "1041-1050", "", "", "0 %", ""),
+                        task(5, "Queued", "1051-1060", "", "", "0 %", ""),
+                    ],
+                ),
+                (
+                    "B",
+                    "Active",
+                    "fx_cache v2",
+                    "",
+                    vec![
+                        task(0, "Rendering", "1-5", "", "Dec 09/26  19:50:00", "25 %", "w3"),
+                        task(1, "Queued", "6-10", "", "", "0 %", ""),
+                        task(2, "Failed", "11-15", "", "", "0 %", ""),
+                    ],
+                ),
                 ("C", "Pending", "comp v1", "SH010", vec![]),
                 ("D", "Active", "waiting", "", vec![task(0, "Queued", "1-10", "", "", "0 %", "")]),
             ]
@@ -586,11 +595,10 @@ mod tests {
         assert_eq!(moment("nonsense"), None);
         assert_eq!(civil(1970, 1, 1, 0, 0, 0), 0);
         assert_eq!(hhmm(now() + 18 * 60 + 30), "20:18");
-        assert_eq!((duration(42.0), duration(125.0), duration(3.0 * 3600.0 + 7.0 * 60.0)), (
-            "42초".into(),
-            "2분".into(),
-            "3시간 7분".into()
-        ));
+        assert_eq!(
+            (duration(42.0), duration(125.0), duration(3.0 * 3600.0 + 7.0 * 60.0)),
+            ("42초".into(), "2분".into(), "3시간 7분".into())
+        );
         assert_eq!(bar(0.25), "▓▓░░░░░░░░", "ties round to even, as in Python");
     }
 
