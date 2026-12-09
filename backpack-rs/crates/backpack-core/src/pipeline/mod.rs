@@ -10,6 +10,7 @@
 //! top-level folder.
 
 pub mod config;
+pub mod filter;
 pub mod names;
 pub mod outputs;
 pub mod scenes;
@@ -19,6 +20,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 pub use config::{EntityInfo, PipelineConfig};
+pub use filter::PipeFilter;
 pub use outputs::{FileSet, Output, OutputKind, OutputVersion};
 pub use scenes::{EntityKind, SceneGroup, SceneVersion, VersionInfo};
 

@@ -1,18 +1,21 @@
 //! Filter: resolution, PBR-set and tag filters (tags AND together, with a
 //! virtual "Favorites" tag). Each instance has its own state and filters
 //! the Explorers it is wired into; its lists describe what the (first) of
-//! those Explorers contains.
+//! those Explorers contains. Wired into the first Explorer while it shows
+//! the Project Browser (Project mode), it filters that instead: by when,
+//! department and user (`host.pipe.filter`).
 
 use std::collections::HashMap;
 
 use backpack_core::filter::FAVORITES_TAG;
+use backpack_core::pipeline::filter::choices;
 use backpack_core::resolution::{RESOLUTION_ORDER, detect_resolution_tag};
 use egui::collapsing_header::CollapsingState;
 use egui::{Id, RichText, Ui};
 
 use crate::event::Event;
 use crate::extension::{Extension, Slot};
-use crate::host::Host;
+use crate::host::{Host, Mode, PRIMARY};
 use crate::icons::Icon;
 use crate::theme;
 use crate::widgets::{
@@ -72,6 +75,97 @@ fn fed_explorer(host: &Host, me: &str) -> Option<String> {
 }
 
 impl Filter {
+    /// Project mode: what the Project Browser shows.
+    fn pipeline_ui(&mut self, ui: &mut Ui, host: &mut Host, me: &str) {
+        let pal = host.palette;
+        let Some(scan) = host.pipe.scan.clone() else {
+            ui.label(RichText::new("No project open.").size(11.5).color(pal.muted));
+            return;
+        };
+        let (users, departments) = choices(&scan);
+        let mut f = host.pipe.filter.clone();
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let n_active = f.active();
+        if n_active > 0 {
+            self.active_shown = n_active;
+        }
+        let mut bar = CollapsingState::load_with_default_open(ui.ctx(), ui.id().with("pipe-active-bar"), false);
+        bar.set_open(n_active > 0);
+        bar.show_body_unindented(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.add_space(8.0);
+                let n = self.active_shown;
+                let text = format!("{n} filter{} active", if n > 1 { "s" } else { "" });
+                ui.label(RichText::new(text).font(theme::medium(12.0)).color(pal.text_2));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if button(ui, &pal, Kind::Ghost, Some(Icon::X), "Clear").clicked() {
+                        f = Default::default();
+                    }
+                });
+            });
+            divider(ui, &pal);
+        });
+
+        section(ui, &pal, (me, "pipe-when"), Icon::Clock, "Changed", None, true, |ui| {
+            for (days, label) in
+                [(None, "Any time"), (Some(1), "Last 24 hours"), (Some(7), "Last 7 days"), (Some(30), "Last 30 days")]
+            {
+                if radio_row(ui, &pal, ("when", label), label, None, f.within_days == days).clicked() {
+                    f.within_days = days;
+                }
+            }
+            ui.add_space(4.0);
+        });
+        divider(ui, &pal);
+
+        for (salt, icon, title, list, picked, none) in [
+            (
+                "pipe-dept",
+                Icon::Layers,
+                "Department",
+                &departments,
+                &mut f.departments,
+                "None yet: name a scene's folder after a department (Pipeline settings).",
+            ),
+            ("pipe-user", Icon::Info, "User", &users, &mut f.users, "No versions with a recorded user yet."),
+        ] {
+            section(ui, &pal, (me, salt), icon, title, Some(list.len()), true, |ui| {
+                for (name, n) in list {
+                    let on = picked.contains(name);
+                    let count = n.to_string();
+                    let row = Row {
+                        label: name,
+                        trailing: Some(&count),
+                        selected: on,
+                        check: Some(on),
+                        indent: 22.0,
+                        ..Default::default()
+                    };
+                    if list_row(ui, &pal, (salt, name), row).clicked() && !picked.remove(name) {
+                        picked.insert(name.clone());
+                    }
+                }
+                if list.is_empty() {
+                    ui.horizontal(|ui| {
+                        ui.add_space(22.0);
+                        ui.add(egui::Label::new(RichText::new(none).size(11.5).color(pal.muted)).wrap());
+                    });
+                }
+                ui.add_space(4.0);
+            });
+            divider(ui, &pal);
+        }
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new("Department and user filter scene versions; the time also filters caches and renders.")
+                .size(11.5)
+                .color(pal.muted),
+        );
+        if f != host.pipe.filter {
+            host.pipe.filter = f;
+        }
+    }
+
     fn recompute(&mut self, host: &Host, me: &str) {
         let mut tags: HashMap<&str, usize> = HashMap::new();
         let mut res: HashMap<String, usize> = HashMap::new();
@@ -148,6 +242,10 @@ impl Extension for Filter {
 
     fn ui(&mut self, ui: &mut Ui, host: &mut Host, me: &str) {
         let pal = host.palette;
+        if host.mode == Mode::Project && !host.project_files && fed_explorer(host, me).as_deref() == Some(PRIMARY) {
+            self.pipeline_ui(ui, host, me);
+            return;
+        }
         let Some(mut state) = host.filter_state(me).cloned() else { return };
         let mut changed = false;
         ui.spacing_mut().item_spacing.y = 0.0;

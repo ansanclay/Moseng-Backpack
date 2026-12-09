@@ -245,6 +245,13 @@ or changes (`host.pipe`).
   files are never touched).
 * **Media** — renders and movies in the renders role folders; with version
   folders, each version's sub-folders are its layers (AOVs).
+* **Filter** — the Filter panel wired into the first Explorer shows, while
+  that Explorer is the Project Browser, what to show there instead of the
+  asset filters: changed in the last 24 hours / 7 / 30 days, departments
+  and users (`pipeline/filter.rs`). Departments and users filter scene
+  versions (a shot or asset with none left is hidden); the time also filters
+  caches and renders. The Browser's header shows how many filters are set,
+  and clears them; opening another project clears them too.
 
 **Houdini (protocol 2)** — with *Moseng's Hassan* (branch `pipeline`)
 running, the Houdini panel shows the scene Houdini has open; if it is a
@@ -505,7 +512,8 @@ Moseng's Backpack을 Rust로 다시 만든 버전입니다. **Explorer가 호스
   프로젝트 폴더에서 추측). *다음 버전으로 저장*, 새 샷/에셋, 파일에서 새 씬 만들기를 지원합니다.
   Hassan Cache (TOPs) 웨지 버전은 구운 값(`wedge.json`)을 버전 옆에 보여 주고, *Clean up…*으로 캐시 하나
   또는 모든 캐시의 최신 N개만 남기고 나머지 버전을 휴지통으로 보냅니다. Houdini에서 쿡이 끝나면 알림이 뜨고
-  프로젝트를 다시 읽습니다.
+  프로젝트를 다시 읽습니다. Project 모드에서는 Filter 패널이 최근 수정(24시간·7일·30일)·부서·작업자로 Project
+  Browser를 거릅니다(부서·작업자는 씬 버전에, 시간은 캐시·렌더에도 적용).
 * **모드(Assets / Project)**: 상단 바 또는 Ctrl+1 / Ctrl+2로 전환합니다. Assets는 Library가 BACKPACK 폴더 트리, Explorer가 그
   폴더를 보여 주고, Project는 Library 탭이 프로젝트(맨 위 *Project Browser* 줄 + 프로젝트 폴더 트리)를,
   Explorer 탭이 Project Browser를(트리에서 폴더를 고르면 그 폴더의 파일을) 보여 줍니다. 탭 이름은 그대로입니다.

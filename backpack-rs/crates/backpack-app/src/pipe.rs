@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
 
-use backpack_core::pipeline::{self, Output, PipelineConfig, ProjectScan};
+use backpack_core::pipeline::{self, Output, PipeFilter, PipelineConfig, ProjectScan};
 
 /// A render (or any output) picked in a Project Browser, for the Media
 /// Player wired to it.
@@ -31,6 +31,14 @@ pub struct Pipeline {
     rx: Receiver<(u64, ProjectScan)>,
     /// What each Project Browser has picked for its players, by its key.
     pub picks: HashMap<String, Pick>,
+    /// What the Project Browsers show (the Filter panel sets it in
+    /// Project mode); cleared when another project opens.
+    pub filter: PipeFilter,
+}
+
+/// Now, in seconds since 1970 (as version and file times).
+pub fn now() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64())
 }
 
 impl Default for Pipeline {
@@ -46,6 +54,7 @@ impl Default for Pipeline {
             tx,
             rx,
             picks: HashMap::new(),
+            filter: PipeFilter::default(),
         }
     }
 }
@@ -56,6 +65,7 @@ impl Pipeline {
         self.project = project.map(Path::to_path_buf);
         self.scan = None;
         self.picks.clear();
+        self.filter = PipeFilter::default();
         match project {
             Some(p) => {
                 self.cfg = PipelineConfig::load(p);

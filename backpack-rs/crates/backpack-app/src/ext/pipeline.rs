@@ -154,13 +154,20 @@ impl ProjectBrowser {
     fn entities(&mut self, ui: &mut Ui, host: &mut Host, me: &str) {
         let pal = host.palette;
         let Some(scan) = host.pipe.scan.clone() else { return };
+        let (filter, now) = (host.pipe.filter.clone(), crate::pipe::now());
+        let filtering = filter.active() > 0;
         ui.spacing_mut().item_spacing.y = 0.0;
         for (kind, title, icon) in [(EntityKind::Shot, "Shots", Icon::Film), (EntityKind::Asset, "Assets", Icon::Cube)]
         {
-            let list: Vec<_> = scan.entities.iter().filter(|e| e.kind == kind && self.matches(&e.name)).collect();
+            let shown = |name: &str| scan.scenes_of(kind, name).filter(|g| filter.group(g, now)).count();
+            let list: Vec<_> = scan
+                .entities
+                .iter()
+                .filter(|e| e.kind == kind && self.matches(&e.name) && (!filtering || shown(&e.name) > 0))
+                .collect();
             section(ui, &pal, (me, title), icon, title, Some(list.len()), true, |ui| {
                 for e in &list {
-                    let n = scan.scenes_of(kind, &e.name).count();
+                    let n = shown(&e.name);
                     let count = n.to_string();
                     let on = self.entity.as_ref() == Some(&(kind, e.name.clone()));
                     let row = Row {
@@ -259,7 +266,19 @@ impl ProjectBrowser {
         }
         ui.add_space(8.0);
 
-        let groups: Vec<&SceneGroup> = scan.scenes_of(kind, &name).filter(|g| self.matches(&g.title())).collect();
+        let (filter, now) = (host.pipe.filter.clone(), crate::pipe::now());
+        let groups: Vec<&SceneGroup> =
+            scan.scenes_of(kind, &name).filter(|g| self.matches(&g.title()) && filter.group(g, now)).collect();
+        if groups.is_empty() && filter.active() > 0 {
+            empty_state(
+                ui,
+                &pal,
+                Icon::Search,
+                "Nothing matches the filter",
+                "Change or clear it in the Filter panel.",
+            );
+            return;
+        }
         if groups.is_empty() {
             empty_state(
                 ui,
@@ -306,7 +325,7 @@ impl ProjectBrowser {
                     });
                 });
                 ui.add_space(2.0);
-                for (i, v) in g.versions.iter().enumerate() {
+                for (i, v) in g.versions.iter().enumerate().filter(|(_, v)| filter.version(v, now)) {
                     self.version_row(ui, host, g, v, i == 0);
                 }
                 ui.add_space(8.0);
@@ -485,7 +504,21 @@ impl ProjectBrowser {
         let pal = host.palette;
         let Some(scan) = host.pipe.scan.clone() else { return };
         let list: &[Output] = if kind == OutputKind::Product { &scan.products } else { &scan.media };
-        let shown: Vec<&Output> = list.iter().filter(|o| self.matches(&o.name) || self.matches(&o.location)).collect();
+        let (filter, now) = (host.pipe.filter.clone(), crate::pipe::now());
+        let shown: Vec<&Output> = list
+            .iter()
+            .filter(|o| (self.matches(&o.name) || self.matches(&o.location)) && filter.output(o, now))
+            .collect();
+        if shown.is_empty() && filter.within_days.is_some() {
+            empty_state(
+                ui,
+                &pal,
+                Icon::Search,
+                "Nothing changed lately",
+                "Change or clear the time in the Filter panel.",
+            );
+            return;
+        }
         if shown.is_empty() {
             let (title, body) = if kind == OutputKind::Product {
                 (
@@ -1112,6 +1145,14 @@ impl Extension for ProjectBrowser {
             ui.label(RichText::new(pyfs::file_name(&project)).font(theme::serif(17.0)).color(pal.text));
             if host.pipe.scanning {
                 ui.add(egui::Spinner::new().size(13.0).color(pal.muted));
+            }
+            let n = host.pipe.filter.active();
+            if n > 0
+                && button(ui, &pal, Kind::Ghost, Some(Icon::X), &crate::util::plural(n, "filter", "filters"))
+                    .on_hover_text("Set in the Filter panel. Click to clear.")
+                    .clicked()
+            {
+                host.pipe.filter = Default::default();
             }
             if !host.pipe.saved {
                 badge(ui, &pal, None, "guessed roles", Tone::Warn).on_hover_text(
