@@ -1,4 +1,5 @@
 //! Projects: open or scaffold a project folder and browse it in the Explorer.
+//! In Project mode the first Library shows this panel (see `app.rs`).
 
 use std::path::Path;
 
@@ -6,11 +7,11 @@ use egui::{RichText, Ui};
 
 use crate::event::Event;
 use crate::extension::{Extension, Slot};
-use crate::host::{Host, Source};
+use crate::host::{Host, Mode, Source};
 use crate::icons::Icon;
 use crate::theme;
 use crate::util;
-use crate::widgets::{Kind, button, caption, empty_state, folder_tree, text_field};
+use crate::widgets::{Kind, Row, button, caption, empty_state, folder_tree, list_row, text_field};
 
 #[derive(Default)]
 pub struct Projects {
@@ -116,8 +117,18 @@ impl Extension for Projects {
             );
             return;
         };
-        let current = host.source_selection(me).map(Path::to_path_buf);
+        // The Project Browser (in the Explorer, Project mode), then the folders
+        // whose files the Explorer shows instead.
+        let browsing = host.mode == Mode::Project && !host.project_files;
+        let row = Row { icon: Some(Icon::Film), label: "Project Browser", selected: browsing, ..Default::default() };
+        let to_browser =
+            list_row(ui, &pal, (me, "browser"), row).on_hover_text("Shots, scene versions, caches and renders").clicked();
+        ui.add_space(2.0);
+        let current = if browsing { None } else { host.source_selection(me).map(Path::to_path_buf) };
         let action = folder_tree(ui, &pal, tree, current.as_deref(), me, false);
+        if to_browser {
+            host.set_mode(Mode::Project);
+        }
         if let Some(path) = action.reveal {
             util::open_path(&path);
         }

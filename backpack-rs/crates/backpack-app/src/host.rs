@@ -33,6 +33,16 @@ use crate::wiring::{self, Edge, Port};
 /// The first Explorer — the dock's centre, always present.
 pub const PRIMARY: &str = "explorer";
 
+/// What the first Library and the first Explorer show (the title bar's
+/// switch): the BACKPACK library, or the open project — its tree in the
+/// Library, the Project Browser in the Explorer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Mode {
+    #[default]
+    Assets,
+    Project,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
     Library,
@@ -249,6 +259,12 @@ pub struct Host {
     /// The Explorer the user worked in last — keyboard shortcuts and
     /// Quick-Open act on it.
     pub active_explorer: String,
+    /// Assets or Project. Follows the first Explorer: opening a library
+    /// folder in it is Assets, a project folder Project.
+    pub mode: Mode,
+    /// Project mode: the first Explorer shows a project folder's files
+    /// (picked in the tree) instead of the Project Browser.
+    pub project_files: bool,
     /// Filter instances' state by key.
     filters: HashMap<String, FilterState>,
     /// The folder last picked in each Library / Projects instance.
@@ -294,6 +310,8 @@ impl Host {
             project: None,
             panes: BTreeMap::new(),
             active_explorer: PRIMARY.to_string(),
+            mode: Mode::Assets,
+            project_files: false,
             filters: HashMap::new(),
             sources: HashMap::new(),
             panels: Vec::new(),
@@ -556,6 +574,11 @@ impl Host {
     /// Step 5: the last folder, through the first Library panel (Python's
     /// `_navigate_to_path(last)`).
     pub fn open_last_folder(&mut self) {
+        self.open_last_library_folder();
+        self.emit(Event::LibraryLoaded);
+    }
+
+    fn open_last_library_folder(&mut self) {
         let Some(library) = self.library.as_ref() else { return };
         let last = PathBuf::from(&self.settings.last_folder_path);
         let node = library.find(&last).unwrap_or(library).clone();
@@ -563,7 +586,19 @@ impl Host {
             Some(lib) => self.select_source(&lib, node, Source::Library),
             None => self.open_location(PRIMARY, node, Source::Library),
         }
-        self.emit(Event::LibraryLoaded);
+    }
+
+    /// Switch modes. Project (also when already in it) shows the Project
+    /// Browser; Assets takes the first Explorer back to the last library
+    /// folder if it shows a project folder.
+    pub fn set_mode(&mut self, mode: Mode) {
+        self.project_files = false;
+        self.mode = mode;
+        let in_library =
+            self.panes.get(PRIMARY).and_then(|p| p.location.as_ref()).is_some_and(|l| l.source == Source::Library);
+        if mode == Mode::Assets && !in_library {
+            self.open_last_library_folder();
+        }
     }
 
     /// Any Explorer still scanning.
@@ -612,6 +647,8 @@ impl Host {
         self.project_root = Some(path);
         let _ = self.settings.save();
         self.status = format!("Project: {}", self.settings.project_root);
+        // A project just opened: show it in the Project Browser.
+        self.set_mode(Mode::Project);
         self.emit(Event::ProjectChanged);
     }
 
@@ -639,6 +676,7 @@ impl Host {
         for exp in showing {
             self.clear_explorer(&exp);
         }
+        self.project_files = false;
         self.emit(Event::ProjectChanged);
     }
 
@@ -722,6 +760,11 @@ impl Host {
         }
         if source == Source::Library {
             self.settings.last_folder_path = node.disk_path.to_string_lossy().into_owned();
+        }
+        // The mode follows the first Explorer.
+        if exp == PRIMARY {
+            self.mode = if source == Source::Library { Mode::Assets } else { Mode::Project };
+            self.project_files = source == Source::Project;
         }
         if let Some(pane) = self.panes.get_mut(exp) {
             pane.search.clear();
@@ -1592,5 +1635,46 @@ mod tests {
         // …and unwiring its only source empties it.
         h.set_edge("library", "explorer#2", Port::Address, false);
         assert!(h.pane("explorer#2").unwrap().location.is_none());
+    }
+
+    #[test]
+    fn the_mode_follows_the_first_explorer() {
+        let mut h = host();
+        let (lib, proj) = (tempfile::TempDir::new().unwrap(), tempfile::TempDir::new().unwrap());
+        h.root = Some(lib.path().to_path_buf());
+        h.library = Some(folder_model::build_folder_tree(lib.path(), false));
+        h.project_root = Some(proj.path().to_path_buf());
+        h.project = Some(folder_model::build_project_tree(proj.path()));
+        for k in ["library", "projects", "explorer", "explorer#2"] {
+            h.register_panel(k);
+        }
+        let source = |h: &Host, exp: &str| h.pane(exp).and_then(|p| p.location.as_ref()).map(|l| l.source);
+        h.open_last_folder();
+        assert_eq!((h.mode, h.project_files), (Mode::Assets, false));
+
+        // Project shows the Project Browser; a folder picked in the project's
+        // tree shows its files; Project again goes back to the Browser.
+        h.set_mode(Mode::Project);
+        assert_eq!((h.mode, h.project_files), (Mode::Project, false));
+        assert_eq!(source(&h, PRIMARY), Some(Source::Library), "the Explorer keeps its folder meanwhile");
+        let project = h.project.clone().unwrap();
+        h.select_source("projects", project.clone(), Source::Project);
+        assert_eq!((h.mode, h.project_files), (Mode::Project, true));
+        h.set_mode(Mode::Project);
+        assert!(!h.project_files);
+
+        // Assets takes the Explorer back to the library.
+        h.set_mode(Mode::Assets);
+        assert_eq!(source(&h, PRIMARY), Some(Source::Library));
+        assert_eq!(h.mode, Mode::Assets);
+
+        // Only the first Explorer sets the mode.
+        h.open_location("explorer#2", project, Source::Project);
+        assert_eq!(h.mode, Mode::Assets);
+        // A library folder opened in the first Explorer (Quick-Open, Synapse) is Assets.
+        h.set_mode(Mode::Project);
+        let root = h.library.clone().unwrap();
+        h.open_location(PRIMARY, root, Source::Library);
+        assert_eq!(h.mode, Mode::Assets);
     }
 }

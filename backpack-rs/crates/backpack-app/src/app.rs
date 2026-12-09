@@ -6,7 +6,6 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use backpack_core::pyfs;
 use backpack_core::settings::AppSettings;
 use egui::{Color32, Rect, RichText, Stroke, Ui};
 use egui_dock::tab_viewer::OnCloseResponse;
@@ -15,7 +14,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::event::Event;
 use crate::extension::{self, Extension, KINDS, Slot};
-use crate::host::{Host, PRIMARY};
+use crate::host::{Host, Mode, PRIMARY};
 use crate::icons::{self, Icon};
 use crate::instance;
 use crate::logging;
@@ -25,7 +24,8 @@ use crate::settings_ui::{Outcome, SettingsWindow};
 use crate::splash::Splash;
 use crate::theme::{self, Palette, ThemeMode, mix};
 use crate::widgets::{
-    Kind, Row, Seg, button, caption, divider, fade, list_row, menu, menu_item, segmented, segmented_width,
+    Kind, Row, Seg, button, caption, divider, empty_state, fade, list_row, menu, menu_item, segmented,
+    segmented_width,
 };
 use crate::wiring::{self, Edge};
 
@@ -60,6 +60,11 @@ const PANELS_KEY: &str = "panel_instances_v1";
 const WIRING_KEY: &str = "panel_wiring_v1";
 /// Built-in palette or the settings' colours.
 const THEME_KEY: &str = "theme_v1";
+/// Assets or Project mode.
+const MODE_KEY: &str = "app_mode_v1";
+/// Panels the first Library / Explorer show in Project mode — not in the
+/// default layout (still in the Window menu, e.g. beside Assets mode).
+const MODE_PANELS: [&str; 2] = ["projects", "pipeline"];
 
 struct Panel {
     key: String,
@@ -107,6 +112,8 @@ pub struct BackpackApp {
     /// Hand-offs from launches with files, and notices from Houdini (see
     /// `instance.rs`).
     inbox: Option<std::sync::mpsc::Receiver<instance::Message>>,
+    /// Last session's mode, restored once the last folder is open.
+    saved_mode: Mode,
 }
 
 #[derive(Clone, Copy)]
@@ -194,7 +201,8 @@ fn default_layout(panels: &[Panel]) -> DockState<Tab> {
     let tabs = |slot: Slot| -> Vec<Tab> {
         panels
             .iter()
-            .filter(|p| !p.key.contains('#') && p.key != PRIMARY && p.ext.default_slot() == slot)
+            .filter(|p| !p.key.contains('#') && p.key != PRIMARY && !MODE_PANELS.contains(&p.key.as_str()))
+            .filter(|p| p.ext.default_slot() == slot)
             .map(|p| Tab::of(&p.key))
             .collect()
     };
@@ -299,6 +307,17 @@ fn layout_is_valid(dock: &DockState<Tab>, panels: &[Panel]) -> bool {
     has_explorer
 }
 
+/// The instance a tab draws: in Project mode the first Library shows
+/// Projects, and the first Explorer the Project Browser (or, once a folder
+/// is picked in the project's tree, that folder's files). Their titles stay.
+fn drawn<'a>(host: &Host, key: &'a str, library_open: bool) -> &'a str {
+    match (host.mode, key) {
+        (Mode::Project, "library") if library_open => "projects",
+        (Mode::Project, PRIMARY) if !host.project_files => "pipeline",
+        _ => key,
+    }
+}
+
 /// "Collection (3)" + instance 2 → "Collection 2 (3)".
 fn numbered(title: String, key: &str) -> String {
     let n = wiring::instance_no(key);
@@ -317,6 +336,8 @@ struct Viewer<'a> {
     tab_rects: &'a mut Vec<(String, Rect)>,
     /// The tab in front in each card.
     front: &'a [String],
+    /// The first Library has a tab (it shows Projects in Project mode).
+    library_open: bool,
     closed: &'a mut Vec<String>,
     added: &'a mut Vec<(NodePath, &'static str)>,
 }
@@ -336,7 +357,21 @@ impl TabViewer for Viewer<'_> {
     }
 
     fn ui(&mut self, ui: &mut Ui, tab: &mut Tab) {
-        let key = tab.key().to_string();
+        let key = tab.key();
+        // A Projects / Project Browser tab whose instance the Library /
+        // Explorer draws now.
+        let home = match key {
+            "projects" if drawn(self.host, "library", self.library_open) != "library" => Some("Library"),
+            "pipeline" if drawn(self.host, PRIMARY, self.library_open) != PRIMARY => Some("Explorer"),
+            _ => None,
+        };
+        if let Some(home) = home {
+            let pal = self.host.palette;
+            let icon = extension::kind_icon(key);
+            empty_state(ui, &pal, icon, &format!("In the {home}"), "Project mode shows this panel there.");
+            return;
+        }
+        let key = drawn(self.host, key, self.library_open).to_string();
         if let Some(p) = self.panels.iter_mut().find(|p| p.key == key) {
             p.ext.ui(ui, self.host, &key);
         }
@@ -438,6 +473,7 @@ impl BackpackApp {
             job_was_running: false,
             pending_import: launch,
             inbox: instance::listen(instance::PORT, cc.egui_ctx.clone()),
+            saved_mode: cc.storage.and_then(|s| eframe::get_value(s, MODE_KEY)).unwrap_or_default(),
         }
     }
 
@@ -478,6 +514,7 @@ impl BackpackApp {
             }
             Stage::LastFolder => {
                 self.host.open_last_folder();
+                self.host.set_mode(self.saved_mode);
                 self.stage = Stage::Scan(Instant::now());
             }
             Stage::Scan(started) => {
@@ -526,6 +563,15 @@ impl BackpackApp {
                 for kind in KINDS {
                     if !known.iter().any(|k| k == kind) && dock.find_tab(&Tab::of(kind)).is_none() {
                         place_tab(&mut dock, &self.panels, kind, false);
+                    }
+                }
+                // First launch with modes: Projects and the Project Browser
+                // now live in the Library and the Explorer (Project mode).
+                if storage.and_then(|s| s.get_string(MODE_KEY)).is_none() {
+                    for kind in MODE_PANELS {
+                        if let Some(path) = dock.find_tab(&Tab::of(kind)) {
+                            dock.remove_tab(path);
+                        }
                     }
                 }
                 dock
@@ -687,8 +733,8 @@ impl BackpackApp {
     }
 
     /// The frameless window's title bar: wordmark, Window / Settings, the
-    /// library's sections as pill tabs in the middle, the Import action and
-    /// the window buttons. Dragging an empty area moves the window,
+    /// Assets / Project switch in the middle, the Import action and the
+    /// window buttons. Dragging an empty area moves the window,
     /// double-click maximises.
     fn title_bar(&mut self, ui: &mut Ui) {
         let pal = self.host.palette;
@@ -743,44 +789,24 @@ impl BackpackApp {
                 left_end = ui.min_rect().right();
             });
         });
-        self.nav_pills(ui, bar, left_end, right_start);
+        self.mode_switch(ui, bar, left_end, right_start);
     }
 
-    /// The library's top-level sections (and the open project) as pill tabs,
-    /// centred in the title bar: one click takes the Explorer used last
-    /// there, and the pill follows wherever that Explorer is.
-    fn nav_pills(&mut self, ui: &mut Ui, bar: Rect, left_end: f32, right_start: f32) {
+    /// The two modes, centred in the title bar. Assets: the Library is the
+    /// BACKPACK tree and the Explorer its folders. Project: the Library is
+    /// the open project and the Explorer its Project Browser.
+    fn mode_switch(&mut self, ui: &mut Ui, bar: Rect, left_end: f32, right_start: f32) {
         let pal = self.host.palette;
-        let mut items: Vec<(String, PathBuf)> = Vec::new();
-        if let Some(lib) = &self.host.library {
-            items.push(("All".into(), lib.disk_path.clone()));
-            items.extend(lib.children.iter().map(|c| (c.display_name.clone(), c.disk_path.clone())));
-        }
-        if let (Some(_), Some(root)) = (&self.host.project, &self.host.project_root) {
-            items.push(("Project".into(), root.clone()));
-        }
-        if items.len() < 2 {
-            return;
-        }
-        let segs: Vec<Seg> = items.iter().map(|(label, _)| Seg::Text(label)).collect();
-        let rect = Rect::from_center_size(bar.center(), egui::vec2(segmented_width(ui, &segs, false), 26.0));
+        let segs = [Seg::Text("Assets"), Seg::Text("Project")];
+        let rect = Rect::from_center_size(bar.center(), egui::vec2(segmented_width(ui, &segs, true), 30.0));
         if rect.left() < left_end + 16.0 || rect.right() > right_start - 16.0 {
-            return; // no room: the Library panel still has everything
+            return; // no room
         }
-        let exp = self.host.active_explorer.clone();
-        let here = self.host.pane(&exp).and_then(|p| p.location.as_ref()).map(|l| l.node.disk_path.clone());
-        let selected = here.as_ref().and_then(|h| {
-            items
-                .iter()
-                .enumerate()
-                .filter(|(_, (_, p))| pyfs::strip_prefix_ci(h, p).is_some())
-                .max_by_key(|(_, (_, p))| p.components().count())
-                .map(|(i, _)| i)
-        });
+        let selected = if self.host.mode == Mode::Assets { 0 } else { 1 };
         let layout = egui::Layout::left_to_right(egui::Align::Center);
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(layout));
-        if let Some(i) = segmented(&mut child, &pal, "nav", &segs, selected, false) {
-            self.host.navigate(&exp, &items[i].1);
+        if let Some(i) = segmented(&mut child, &pal, "mode", &segs, Some(selected), true) {
+            self.host.set_mode(if i == 0 { Mode::Assets } else { Mode::Project });
         }
     }
 
@@ -837,12 +863,13 @@ impl BackpackApp {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(14.0);
                 let exp = self.host.active_explorer.clone();
-                let path = self
-                    .host
-                    .pane(&exp)
-                    .and_then(|p| p.location.as_ref())
-                    .map(|l| l.node.disk_path.to_string_lossy().replace('\\', "/"))
-                    .unwrap_or_default();
+                let browsing = exp == PRIMARY && drawn(&self.host, PRIMARY, true) != PRIMARY;
+                let path = if browsing {
+                    self.host.project_root.clone()
+                } else {
+                    self.host.pane(&exp).and_then(|p| p.location.as_ref()).map(|l| l.node.disk_path.clone())
+                };
+                let path = path.map(|p| p.to_string_lossy().replace('\\', "/")).unwrap_or_default();
                 let copied = self.path_copied.is_some_and(|t| t.elapsed() < Duration::from_millis(900));
                 let flash = fade(&ctx, egui::Id::new("path-copied"), copied);
                 let color = mix(pal.faint, pal.ok, flash);
@@ -1022,11 +1049,13 @@ impl BackpackApp {
                 .filter_map(|(_, leaf)| leaf.tabs.get(leaf.active.0))
                 .map(|t| t.key().to_string())
                 .collect();
+            let library_open = self.dock.find_tab(&Tab::of("library")).is_some();
             let mut viewer = Viewer {
                 host: &mut self.host,
                 panels: &mut self.panels,
                 tab_rects: &mut self.tab_rects,
                 front: &front,
+                library_open,
                 closed: &mut closed,
                 added: &mut added,
             };
@@ -1213,6 +1242,7 @@ impl eframe::App for BackpackApp {
             eframe::set_value(storage, PANELS_KEY, &keys);
             eframe::set_value(storage, WIRING_KEY, &self.host.edges());
             eframe::set_value(storage, THEME_KEY, &self.host.theme);
+            eframe::set_value(storage, MODE_KEY, &self.host.mode);
             if let Some(card) = self.panels.iter().find(|p| p.key == PRIMARY).and_then(|p| p.ext.card_size()) {
                 self.host.settings.grid_card_size = card as i64;
             }
