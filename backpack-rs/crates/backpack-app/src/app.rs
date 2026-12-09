@@ -51,6 +51,8 @@ impl Tab {
 }
 
 const DOCK_KEY: &str = "dock_layout_v1";
+/// The layout of the mode not shown at exit.
+const OTHER_DOCK_KEY: &str = "dock_layout_other_v1";
 /// Panel kinds present when the layout was last saved — anything newer is
 /// added at its default slot; panels the user closed stay closed.
 const KNOWN_KEY: &str = "known_extensions_v1";
@@ -91,6 +93,11 @@ pub struct BackpackApp {
     host: Host,
     panels: Vec<Panel>,
     dock: DockState<Tab>,
+    /// Each mode keeps its own layout: this is the one of the mode not
+    /// shown (None until the first switch, which starts it as a copy).
+    other_dock: Option<DockState<Tab>>,
+    /// The mode `dock` is arranged for.
+    dock_mode: Mode,
     settings_window: Option<SettingsWindow>,
     window_size: Option<egui::Vec2>,
     quick_open: QuickOpen,
@@ -447,6 +454,7 @@ impl BackpackApp {
         let settings = AppSettings::load();
         theme::install_fonts(&cc.egui_ctx, &settings.font_family, settings.font_size);
         let mode: ThemeMode = cc.storage.and_then(|s| eframe::get_value(s, THEME_KEY)).unwrap_or_default();
+        let saved_mode: Mode = cc.storage.and_then(|s| eframe::get_value(s, MODE_KEY)).unwrap_or_default();
         let mut host = Host::new(&cc.egui_ctx, settings, mode);
         host.palette.apply(&cc.egui_ctx);
         host.bot = Some(crate::deadline_bot::Bot::start(&cc.egui_ctx));
@@ -457,6 +465,8 @@ impl BackpackApp {
             host,
             panels: Vec::new(),
             dock: DockState::new(Vec::new()),
+            other_dock: None,
+            dock_mode: saved_mode,
             settings_window: None,
             window_size: None,
             quick_open: QuickOpen::default(),
@@ -476,7 +486,7 @@ impl BackpackApp {
             job_was_running: false,
             pending_import: launch,
             inbox: instance::listen(instance::PORT, cc.egui_ctx.clone()),
-            saved_mode: cc.storage.and_then(|s| eframe::get_value(s, MODE_KEY)).unwrap_or_default(),
+            saved_mode,
         }
     }
 
@@ -554,20 +564,31 @@ impl BackpackApp {
         for key in saved.into_iter().filter(|k| k.contains('#') && KINDS.contains(&wiring::kind_of(k))) {
             self.add_panel(key);
         }
-        let restored = storage
-            .and_then(|s| eframe::get_value::<DockState<Tab>>(s, DOCK_KEY))
-            .filter(|d| layout_is_valid(d, &self.panels));
+        let restore = |key: &str| {
+            storage
+                .and_then(|s| eframe::get_value::<DockState<Tab>>(s, key))
+                .filter(|d| layout_is_valid(d, &self.panels))
+        };
+        let (restored, mut other) = (restore(DOCK_KEY), restore(OTHER_DOCK_KEY));
+        // A kind added since the layouts were saved gets a tab in both.
+        let add_new_kinds = |dock: &mut DockState<Tab>, panels: &[Panel]| {
+            // Layouts saved before the known-list existed: everything in them is known.
+            let known: Vec<String> = storage
+                .and_then(|s| eframe::get_value(s, KNOWN_KEY))
+                .unwrap_or_else(|| dock.iter_all_tabs().map(|(_, t)| wiring::kind_of(t.key()).to_string()).collect());
+            for kind in KINDS {
+                if !known.iter().any(|k| k == kind) && dock.find_tab(&Tab::of(kind)).is_none() {
+                    place_tab(dock, panels, kind, false);
+                }
+            }
+        };
+        if let Some(dock) = &mut other {
+            add_new_kinds(dock, &self.panels);
+        }
+        self.other_dock = other;
         self.dock = match restored {
             Some(mut dock) => {
-                // Layouts saved before the known-list existed: everything in them is known.
-                let known: Vec<String> = storage.and_then(|s| eframe::get_value(s, KNOWN_KEY)).unwrap_or_else(|| {
-                    dock.iter_all_tabs().map(|(_, t)| wiring::kind_of(t.key()).to_string()).collect()
-                });
-                for kind in KINDS {
-                    if !known.iter().any(|k| k == kind) && dock.find_tab(&Tab::of(kind)).is_none() {
-                        place_tab(&mut dock, &self.panels, kind, false);
-                    }
-                }
+                add_new_kinds(&mut dock, &self.panels);
                 // First launch with modes: Projects and the Project Browser
                 // now live in the Library and the Explorer (Project mode).
                 if storage.and_then(|s| s.get_string(MODE_KEY)).is_none() {
@@ -581,8 +602,11 @@ impl BackpackApp {
             }
             None => default_layout(&self.panels),
         };
-        // Instances without a tab (e.g. a stale saved list) are dropped.
-        let in_dock: Vec<String> = self.dock.iter_all_tabs().map(|(_, t)| t.key().to_string()).collect();
+        // Instances without a tab in either layout (e.g. a stale saved list) are dropped.
+        let in_dock: Vec<String> =
+            (self.dock.iter_all_tabs().chain(self.other_dock.iter().flat_map(|d| d.iter_all_tabs())))
+                .map(|(_, t)| t.key().to_string())
+                .collect();
         let orphans: Vec<String> = self
             .panels
             .iter()
@@ -616,6 +640,22 @@ impl BackpackApp {
     fn remove_panel(&mut self, key: &str) {
         self.panels.retain(|p| p.key != key);
         self.host.unregister_panel(key);
+        if let Some(dock) = &mut self.other_dock
+            && let Some(path) = dock.find_tab(&Tab::of(key))
+        {
+            dock.remove_tab(path);
+        }
+    }
+
+    /// Show the current mode's layout (the first switch starts the other
+    /// mode from the current arrangement).
+    fn follow_mode(&mut self) {
+        if self.host.mode == self.dock_mode || !matches!(self.stage, Stage::Done) {
+            return;
+        }
+        let shown = self.other_dock.take().unwrap_or_else(|| self.dock.clone());
+        self.other_dock = Some(std::mem::replace(&mut self.dock, shown));
+        self.dock_mode = self.host.mode;
     }
 
     /// A new, unwired instance of `kind` (Python's per-kind `#n` names).
@@ -659,6 +699,8 @@ impl BackpackApp {
             self.remove_panel(&key);
         }
         self.dock = default_layout(&self.panels);
+        // The other mode starts again from this one.
+        self.other_dock = None;
     }
 
     /// Deliver queued events to every panel instance (events emitted while
@@ -1231,6 +1273,7 @@ impl eframe::App for BackpackApp {
                 .show_separator_line(false)
                 .frame(egui::Frame::NONE.fill(pal.bg))
                 .show(ui, |ui| self.status_bar(ui));
+            self.follow_mode();
             self.dock_area(ui);
 
             let pal = self.host.palette;
@@ -1254,8 +1297,14 @@ impl eframe::App for BackpackApp {
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        // The mode may have changed after this frame's layout was shown.
+        self.follow_mode();
         if !self.panels.is_empty() {
             eframe::set_value(storage, DOCK_KEY, &self.dock);
+            match &self.other_dock {
+                Some(other) => eframe::set_value(storage, OTHER_DOCK_KEY, other),
+                None => storage.set_string(OTHER_DOCK_KEY, String::new()),
+            }
             eframe::set_value(storage, KNOWN_KEY, &KINDS);
             let keys: Vec<&str> = self.panels.iter().map(|p| p.key.as_str()).collect();
             eframe::set_value(storage, PANELS_KEY, &keys);

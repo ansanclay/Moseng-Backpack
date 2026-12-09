@@ -128,6 +128,10 @@ names; duplicates (`explorer#2` …) are not affected. Opening a library or
 project folder in the first Explorer (Quick-Open, Synapse) sets the mode,
 and the mode is kept in the app's own state. Projects and the Project
 Browser are no longer in the default layout (the Window menu still has them).
+Each mode keeps its own **layout** (tabs, splits, sizes): the first switch
+starts the other mode from the current arrangement, and from then on they
+are changed separately; *Window → Reset layout* resets the one shown and
+the other starts again from it.
 
 Built-in extensions:
 
@@ -505,6 +509,8 @@ Moseng's Backpack을 Rust로 다시 만든 버전입니다. **Explorer가 호스
 * **모드(Assets / Project)**: 상단 바 또는 Ctrl+1 / Ctrl+2로 전환합니다. Assets는 Library가 BACKPACK 폴더 트리, Explorer가 그
   폴더를 보여 주고, Project는 Library 탭이 프로젝트(맨 위 *Project Browser* 줄 + 프로젝트 폴더 트리)를,
   Explorer 탭이 Project Browser를(트리에서 폴더를 고르면 그 폴더의 파일을) 보여 줍니다. 탭 이름은 그대로입니다.
+  모드마다 패널 배치(탭·분할·크기)를 따로 기억합니다(처음 전환할 때 현재 배치에서 시작, *Window → Reset layout*은
+  보이는 모드를 초기화하고 다른 모드는 그 배치에서 다시 시작).
   최근에 연 프로젝트 8개는 프로젝트가 닫혀 있을 때 목록으로, 열려 있을 때 *Recent* 버튼으로 바로 열 수 있습니다.
 * **Media Player**: EXR·PNG 시퀀스 재생(레이어/AOV, 버전 나란히 비교, 스크러빙, Space·←·→).
 * **Houdini 연동(프로토콜 2, Moseng's Hassan의 `pipeline` 브랜치)**: Houdini에 열린 씬을 인식해 다음
