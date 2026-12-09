@@ -27,6 +27,72 @@ cargo clippy --workspace --all-targets     # lints (kept at zero warnings)
 The app opens the library from the drive set in Settings (`DRIVE:\BACKPACK`),
 restores the last folder and project, and remembers the panel layout.
 
+## Releases and updates
+
+Moseng's Backpack is released as one portable exe in the GitHub Releases of
+`ansanclay/Moseng-Backpack` (`MosengBackpack-<version>-windows-x64.exe` +
+`SHA256SUMS.txt`). Put it in a folder of its own, e.g.
+`C:\Tools\MosengBackpack\`. Settings, the layout (`app.ron`), sidecars and
+previews are stored elsewhere, so an update never touches them.
+
+* **Checking.** 5 s after start and then every 4 h the app asks GitHub for the
+  repo's latest release (drafts and pre-releases don't count). When it is newer
+  than the running version, the title bar shows an *Update* button and a toast;
+  the button opens the *Updates* dialog with the release notes. Settings →
+  *Updates* has *Check for updates automatically*, the repos, the Hassan folder
+  and *Check now*. These live in `~/.moseng_backpack/update.json`, not in
+  `settings.json` (the Python app drops keys it doesn't know).
+* **Installing.** Nothing is downloaded before *Install and restart*. The exe
+  and `SHA256SUMS.txt` come only from
+  `https://github.com/<repo>/releases/download/<tag>/` of the configured repo;
+  the exe must match its line in `SHA256SUMS.txt` and GitHub's own asset
+  digest, otherwise it is deleted and nothing changes. The running exe is
+  renamed to `<exe>.old`, the new one takes its name (if that fails the old one
+  is put back), and the app restarts with `--after-update <pid>`: the new
+  process waits for the old one to exit and deletes the `.old` file.
+* **Dev builds** (an exe inside a cargo `target` folder) only show the notice
+  and never replace themselves.
+* **Moseng's Hassan.** With *Hassan folder* set (the folder Houdini loads
+  Hassan from: where `packages/MosengsHassan.json`'s `"path"` points), Backpack
+  also offers releases of `ansanclay/Backpack-for-Houdini`
+  (`MosengsHassan-<version>.zip`, verified the same way). *Update Hassan*
+  unpacks the zip beside the folder, checks it (its `package.json` version,
+  `python3.11libs/hassan_hou`), and swaps it in by renaming; the previous
+  version stays as `.<folder>.old` until the next update. A folder that isn't
+  Hassan is never written to, and a git checkout (`.git`) only gets the notice.
+  After an install Backpack tells a running Houdini (`hassan_updated` on port
+  29700), which shows a popup asking for a restart. Hassan also checks for
+  releases on its own in Houdini; its *Update with Moseng's Backpack* button
+  opens this dialog (port 29711).
+
+**Making a release:**
+
+1. bump `version` in `crates/backpack-app/Cargo.toml` and commit;
+2. `git tag -a v<version> -m "Moseng's Backpack <version>"`, then push the
+   branch and the tag;
+3. `python backpack-rs/tools/release.py --publish`. It builds into
+   `target/dist-build` (a Backpack running from `target/release` doesn't block
+   it), writes `backpack-rs/dist/v<version>/`, and runs `gh release create`.
+   It needs the GitHub CLI (`gh auth login`), refuses unless the tag exists
+   locally and on origin and points at HEAD, and never pushes. Without
+   `--publish` it only writes the files.
+
+Hassan is released from its own repo with its `tools/release.py`.
+
+**Trying it without GitHub:** `tools/fake_github.py` serves a folder as a repo's
+latest release, and `BACKPACK_UPDATE_API` (Backpack) / `HASSAN_UPDATE_API`
+(Houdini) point the apps at it for that run; downloads then come from that
+address too.
+
+```bash
+python backpack-rs/tools/release.py              # → backpack-rs/dist/v<version>/
+python backpack-rs/tools/fake_github.py --port 8765 ansanclay/Moseng-Backpack=backpack-rs/dist/v<version>
+set BACKPACK_UPDATE_API=http://127.0.0.1:8765    # then start an older installed exe
+```
+
+`cargo test -p backpack-core update` covers version order, asset choice,
+checksum verification and both swaps (the exe swap while that exe is running).
+
 ## What's in the workspace
 
 | Path | What it is |
@@ -37,6 +103,8 @@ restores the last folder and project, and remembers the panel layout.
 | `tools/xcheck_sync.py` | Runs Refresh (sidecars → previews → cleanup) with both cores on twin libraries and diffs the results byte-for-byte. |
 | `tools/xcheck_graph.py` | Builds the Synapse graph with the Python `SynapseView` (headless Qt) and the Rust port and diffs nodes, edges and caps. |
 | `tools/xcheck_downscale.py` | Runs "copy as half resolution" with both cores on twin folders and diffs the files created and their pixel sizes. |
+| `tools/release.py` | Builds a release: the portable exe and its `SHA256SUMS.txt` in `dist/v<version>/`; `--publish` uploads them with the GitHub CLI. See [Releases and updates](#releases-and-updates). |
+| `tools/fake_github.py` | A local stand-in for GitHub's release routes, to try both updaters without publishing anything. |
 
 ## Architecture: an Explorer host with extensions
 
@@ -200,7 +268,8 @@ app's own sidecar / preview writes never trigger it.
 
 **Settings** has the Python dialog's tabs: *General* (drive, Quixel, keep
 panels), *Project* (active project, new-project template), *Appearance*
-(theme, the primary / secondary / background colours, font family and size) and
+(theme, the primary / secondary / background colours, font family and size),
+*Updates* (see [Releases and updates](#releases-and-updates)) and
 *Advanced* (*Reset Metadata…* — deletes every sidecar under `BACKPACK/cache/JSON`
 after confirmation — and *Debug mode*, which logs to the console and
 `~/.moseng_backpack/debug.log`).
@@ -518,6 +587,23 @@ Moseng's Backpack을 Rust로 다시 만든 버전입니다. **Explorer가 호스
   작업표시줄 버튼 위로 끌고 가면 창이 앞으로 나오므로 그 창에 놓으면 됩니다.
 * Explorer에서 Delete 키 또는 우클릭 → Delete로 선택 항목을 휴지통으로 보냅니다(확인 후, 사이드카 포함).
 * 열린 폴더의 파일이 바뀌면 0.7초 뒤 자동으로 다시 읽습니다. 설정 창은 Python과 같은 4개 탭
-  (General·Project·Appearance·Advanced)이며, Advanced 탭의 *Reset Metadata…*는 확인 후
+  (General·Project·Appearance·Advanced)에 *Updates* 탭이 더해진 5개 탭이며, Advanced 탭의 *Reset Metadata…*는 확인 후
   `BACKPACK/cache/JSON`의 사이드카를 모두 삭제합니다.
+* **업데이트**: 앱은 `ansanclay/Moseng-Backpack`의 GitHub Releases에 포터블 exe 하나로 배포됩니다.
+  전용 폴더(예: `C:\Tools\MosengBackpack\`)에 두고 실행하세요. 시작 5초 뒤와 4시간마다 최신 릴리스를
+  확인하고, 새 버전이 있으면 타이틀 바의 *Update* 버튼과 토스트로 알립니다. *Install and restart*를 눌러야만
+  내려받으며, 설정한 저장소의 `releases/download/<tag>/`에서만 받고 `SHA256SUMS.txt`와 GitHub의 digest가
+  모두 맞아야 설치합니다. 실행 중인 exe는 `<exe>.old`로 옮기고 새 exe로 바꾼 뒤 다시 시작합니다.
+  설정(`settings.json`)·레이아웃(`app.ron`)·사이드카·프리뷰는 건드리지 않습니다. cargo `target` 폴더의
+  개발 빌드는 알림만 합니다. 업데이트 설정은 `~/.moseng_backpack/update.json`에 저장됩니다.
+* **Hassan 업데이트**: Settings → *Updates*의 *Hassan folder*에 후디니가 Hassan을 읽는 폴더
+  (`packages/MosengsHassan.json`의 `"path"`)를 지정하면 `ansanclay/Backpack-for-Houdini`의 릴리스
+  zip으로 그 폴더를 업데이트합니다(같은 방식으로 검증, 이전 버전은 `.<폴더>.old`로 보관). Hassan 폴더가 아니면
+  쓰지 않고, git 체크아웃이면 알림만 합니다. 설치 후 실행 중인 후디니에 알리면 후디니가 재시작 안내 팝업을
+  띄웁니다. 후디니 안의 Hassan도 스스로 새 버전을 확인해 팝업으로 알리고, *Update with Moseng's Backpack*을
+  누르면 이 업데이트 창이 열립니다.
+* **릴리스 만들기**: `crates/backpack-app/Cargo.toml`의 version을 올려 커밋 → `git tag -a v<버전>` 후 브랜치와
+  태그 push → `python backpack-rs/tools/release.py --publish`(GitHub CLI 필요, push는 하지 않음).
+  GitHub 없이 시험하려면 `tools/fake_github.py`와 `BACKPACK_UPDATE_API` / `HASSAN_UPDATE_API`를
+  씁니다(위 영문 섹션 참고).
 * Python과 의도적으로 다른 점과 아직 이식하지 않은 기능은 위 영문 섹션에 정리되어 있습니다.
