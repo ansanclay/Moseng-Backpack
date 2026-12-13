@@ -59,6 +59,8 @@ pub struct Explorer {
     enter_at: Option<f64>,
     /// The opened folder's items just arrived: show them from the top.
     scroll_top: bool,
+    /// The last scroll came from a mouse wheel (notches), not a touchpad.
+    wheel_lines: bool,
 }
 
 /// Table columns, as x offsets from the row's left edge; the narrower the
@@ -197,6 +199,23 @@ fn crumb(ui: &mut Ui, pal: &Palette, label: &str, last: bool) -> egui::Response 
 }
 
 impl Explorer {
+    /// The wheel multiplier that makes one notch scroll `per_notch` points
+    /// (egui moves a fixed 40 per notch, a sixth of a card row). Touchpads
+    /// report points, not notches, and keep their own speed.
+    fn wheel_speed(&mut self, ui: &Ui, per_notch: f32) -> Vec2 {
+        let last = ui.input(|i| {
+            i.events.iter().rev().find_map(|e| match e {
+                egui::Event::MouseWheel { unit, .. } => Some(*unit == egui::MouseWheelUnit::Line),
+                _ => None,
+            })
+        });
+        if let Some(lines) = last {
+            self.wheel_lines = lines;
+        }
+        let line = ui.ctx().options(|o| o.input_options.line_scroll_speed);
+        vec2(1.0, if self.wheel_lines { (per_notch / line).max(1.0) } else { 1.0 })
+    }
+
     pub fn new(host: &Host) -> Self {
         Self {
             mode: ViewMode::Grid,
@@ -210,6 +229,7 @@ impl Explorer {
             pending_enter: false,
             enter_at: None,
             scroll_top: false,
+            wheel_lines: true,
         }
     }
 
@@ -551,7 +571,11 @@ impl Explorer {
         let cell = vec2(slot_w, card_h + 10.0);
         let rows = cells.len().div_ceil(cols);
         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-        let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt(("explorer-grid", me));
+        // One wheel notch: half a row of cards.
+        let mut area = egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .id_salt(("explorer-grid", me))
+            .wheel_scroll_multiplier(self.wheel_speed(ui, cell.y * 0.5));
         if std::mem::take(&mut self.scroll_top) {
             area = area.vertical_scroll_offset(0.0);
         }
@@ -767,7 +791,11 @@ impl Explorer {
         ui.painter().hline(head.x_range(), head.bottom() - 0.5, Stroke::new(1.0, pal.border));
 
         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-        let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]).id_salt(("explorer-list", me));
+        // One wheel notch: three rows.
+        let mut area = egui::ScrollArea::vertical()
+            .auto_shrink([false, false])
+            .id_salt(("explorer-list", me))
+            .wheel_scroll_multiplier(self.wheel_speed(ui, row_h * 3.0));
         if std::mem::take(&mut self.scroll_top) {
             area = area.vertical_scroll_offset(0.0);
         }
