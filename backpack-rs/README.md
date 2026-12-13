@@ -302,8 +302,8 @@ Built-in extensions:
   Redshift / Karma / MaterialX / Arnold material in the Material Library LOP
   active in Houdini) or texture (node in the active RS Material Builder) to
   *Moseng's Hassan* on TCP 29700. *Blender*: the same through *Moseng's
-  Hassan for Blender* (the `hassan_blender` extension in the Hassan repo's
-  `blender/` folder) on TCP 29701: scene versions, a material as a Principled
+  Hassan for Blender* (the Blender extension `ansanclay/Hassan-Blender`) on
+  TCP 29701: scene versions, a material as a Principled
   BSDF material on the selected objects, a texture into the active material,
   a Quixel plant as collections. The Project Browser opens `.blend` versions
   in Blender and imports caches (Alembic, USD, VDB, OBJ, …) into it.

@@ -45,7 +45,8 @@ fn offline_help(dcc: Dcc) -> &'static str {
         }
         Dcc::Blender => {
             "Moseng's Hassan for Blender is not running.\n\
-             Install the hassan_blender extension, then press Start Hassan in the 3D View's Hassan tab."
+             Install it from github.com/ansanclay/Hassan-Blender (Download ZIP, then in Blender \
+             Preferences → Get Extensions → Install from Disk), then press Start Hassan in the 3D View's Hassan tab."
         }
     }
 }
