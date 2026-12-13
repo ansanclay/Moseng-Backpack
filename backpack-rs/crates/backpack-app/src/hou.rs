@@ -34,7 +34,7 @@ impl Dcc {
         }
     }
 
-    /// Its panel kind, and its name in the pipeline's scene groups (`dcc`).
+    /// Its name in the pipeline's scene groups (`dcc`).
     pub fn kind(self) -> &'static str {
         match self {
             Dcc::Houdini => "houdini",

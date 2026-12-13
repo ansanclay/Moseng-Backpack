@@ -1,4 +1,5 @@
-//! Houdini: the bridge to a running "Moseng's Hassan" (TCP 29700).
+//! Drop: send to Houdini or Blender, switched at the top (remembered).
+//! Houdini is "Moseng's Hassan" on TCP 29700:
 //!
 //! * **Scene** — what Houdini has open and, when it is a scene of the open
 //!   project, which shot and version; *Save next version…* has Houdini save
@@ -9,10 +10,13 @@
 //!   wired Explorer, into `/mat`, or — in Solaris — into the Material
 //!   Library LOP active in Houdini, for Redshift, Karma, MaterialX or Arnold.
 //!
-//! The same panel, kind `blender`, talks to Moseng's Hassan for Blender
-//! (TCP 29701): scenes as above; a material becomes a Principled BSDF
-//! material on the selected objects, a texture an Image Texture in the
-//! active object's material, a plant collections of its variations.
+//! Blender is Moseng's Hassan for Blender (TCP 29701): scenes as above; a
+//! material becomes a Principled BSDF material on the selected objects, a
+//! texture an Image Texture in the active object's material, a plant
+//! collections of its variations.
+//!
+//! The kind stays `houdini` (the panel's former name), so saved layouts keep
+//! the tab.
 //!
 //! Connection, requests and follow-ups live in `host.hou` / `host.blend`
 //! (shared with the Project Browser); nothing here waits on the socket.
@@ -56,6 +60,7 @@ struct SaveDialog {
 
 #[derive(Default)]
 pub struct Houdini {
+    /// Where things are sent (the switch at the top).
     dcc: Dcc,
     save: Option<SaveDialog>,
     /// The shot an unsaved / outside scene is saved into.
@@ -83,10 +88,6 @@ fn with_ext_of(next: &Path, hip: &str) -> PathBuf {
 }
 
 impl Houdini {
-    pub fn new(dcc: Dcc) -> Self {
-        Self { dcc, ..Self::default() }
-    }
-
     fn scene_section(&mut self, ui: &mut Ui, host: &mut Host) {
         let pal = host.palette;
         let app = self.dcc.label();
@@ -435,11 +436,11 @@ impl Houdini {
 
 impl Extension for Houdini {
     fn kind(&self) -> &'static str {
-        self.dcc.kind()
+        "houdini"
     }
 
     fn title(&self, _host: &Host, _me: &str) -> String {
-        self.dcc.label().into()
+        "Drop".into()
     }
 
     fn default_slot(&self) -> Slot {
@@ -447,9 +448,24 @@ impl Extension for Houdini {
     }
 
     fn ui(&mut self, ui: &mut Ui, host: &mut Host, me: &str) {
-        let dcc = self.dcc;
-        host.link_mut(dcc).ensure_started(ui.ctx());
+        // Both are probed, so switching shows the state at once.
+        host.hou.ensure_started(ui.ctx());
+        host.blend.ensure_started(ui.ctx());
         let pal = host.palette;
+        let target = Id::new((me, "drop-target"));
+        let mut blender = ui.data_mut(|d| *d.get_persisted_mut_or_default::<bool>(target));
+        ui.horizontal(|ui| {
+            let targets = [Seg::Text(Dcc::Houdini.label()), Seg::Text(Dcc::Blender.label())];
+            if let Some(i) =
+                segmented(ui, &pal, format!("{me}-drop-target"), &targets, Some(usize::from(blender)), true)
+            {
+                blender = i == 1;
+                ui.data_mut(|d| d.insert_persisted(target, blender));
+            }
+        });
+        self.dcc = if blender { Dcc::Blender } else { Dcc::Houdini };
+        ui.add_space(6.0);
+        let dcc = self.dcc;
         let link = host.link(dcc);
         let online = link.online();
         ui.horizontal(|ui| {
@@ -478,5 +494,32 @@ impl Extension for Houdini {
             divider(ui, &pal);
         }
         self.send_section(ui, host, me);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use backpack_core::settings::AppSettings;
+
+    use crate::theme::ThemeMode;
+
+    #[test]
+    fn drop_sends_to_the_remembered_target() {
+        let ctx = egui::Context::default();
+        let settings = AppSettings::default();
+        crate::theme::install_fonts(&ctx, &settings.font_family, settings.font_size);
+        let mut host = Host::new(&ctx, settings, ThemeMode::Default);
+        let mut panel = Houdini::default();
+        assert_eq!((panel.kind(), panel.title(&host, "houdini").as_str()), ("houdini", "Drop"));
+        let frame = |panel: &mut Houdini, host: &mut Host| {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| panel.ui(ui, host, "houdini"));
+            out.textures_delta.clear(); // nothing is rendered here
+        };
+        frame(&mut panel, &mut host);
+        assert_eq!(panel.dcc, Dcc::Houdini, "Houdini by default");
+        ctx.data_mut(|d| d.insert_persisted(Id::new(("houdini", "drop-target")), true));
+        frame(&mut panel, &mut host);
+        assert_eq!(panel.dcc, Dcc::Blender, "the switch is remembered");
     }
 }

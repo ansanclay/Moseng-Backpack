@@ -7,7 +7,7 @@
 //!
 //! * Library / Projects  → Explorer `address` (which folder it shows)
 //! * Filter              → Explorer `filter`  (tag / resolution filter)
-//! * Explorer → Inspector, 3D View, Houdini, Blender `select`, Synapse `items`,
+//! * Explorer → Inspector, 3D View, Drop `select`, Synapse `items`,
 //!   Collection `collect`, Importer and Sequence Namer `target` (the
 //!   folder they offer), Media Player `select` (an image sequence)
 //! * Project Browser     → Media Player `media` (the render picked)
@@ -50,7 +50,6 @@ pub const LINKS: &[(&str, &str, Port)] = &[
     ("explorer", "inspector", Port::Select),
     ("explorer", "viewer3d", Port::Select),
     ("explorer", "houdini", Port::Select),
-    ("explorer", "blender", Port::Select),
     ("explorer", "synapse", Port::Items),
     ("explorer", "collection", Port::Collect),
     ("explorer", "importer", Port::Target),

@@ -1,5 +1,5 @@
 //! The open project's pipeline, shared by the Project Browser, the Media
-//! Player and the Houdini panel: its settings and the latest scan, made on
+//! Player and the Drop panel: its settings and the latest scan, made on
 //! a worker thread whenever the project opens or something changes.
 
 use std::collections::HashMap;
