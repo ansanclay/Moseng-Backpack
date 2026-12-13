@@ -202,7 +202,7 @@ instances (`wiring.rs`):
 |---|---|---|---|
 | Library, Projects | Explorer | `address` | which folder the Explorer shows |
 | Filter | Explorer | `filter` | tag / resolution / complete-set filter |
-| Explorer | Inspector, 3D View, Houdini | `select` | the selection they follow |
+| Explorer | Inspector, 3D View, Houdini, Blender | `select` | the selection they follow |
 | Explorer | Synapse | `items` | what the graph shows |
 | Explorer | Collection | `collect` | what *Add Selection* takes |
 | Explorer | Importer | `target` | the default destination |
@@ -301,6 +301,12 @@ Built-in extensions:
   Solaris a Redshift / Karma / MaterialX / Arnold material in the Material
   Library LOP active in Houdini) or texture (node in the active RS Material
   Builder) to *Moseng's Hassan* on TCP 29700.
+* **Blender** — the same for Blender, through *Moseng's Hassan for Blender*
+  (the `hassan_blender` extension in the Hassan repo's `blender/` folder) on
+  TCP 29701: scene versions, a material as a Principled BSDF material on the
+  selected objects, a texture into the active material, a Quixel plant as
+  collections. The Project Browser opens `.blend` versions in it and imports
+  caches (Alembic, USD, VDB, OBJ, …) into it.
 
 The shell adds **Quick-Open** (Ctrl+K or Window → Go to folder…): type part
 of a folder's path to jump there — substring matches first, then fuzzy ones —

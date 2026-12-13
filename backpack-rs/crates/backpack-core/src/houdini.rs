@@ -1,6 +1,10 @@
 //! Houdini bridge — send materials/textures to a running "Backpack for
 //! Houdini" session. Port of `backpack/ui/houdini_bridge.py`.
 //!
+//! Moseng's Hassan for Blender speaks the same protocol on its own port
+//! (`BLENDER_PORT`), so both can run at once; it ignores the Houdini-only
+//! fields (`context`, `renderer`, `library`).
+//!
 //! Wire protocol: 4-byte big-endian length prefix + UTF-8 JSON body; the
 //! server answers with one frame of the same shape.
 
@@ -17,12 +21,18 @@ use crate::scanner::{ScannedAsset, ScannedMaterial};
 
 pub const HOST: [u8; 4] = [127, 0, 0, 1];
 pub const PORT: u16 = 29700;
+/// Moseng's Hassan for Blender.
+pub const BLENDER_PORT: u16 = 29701;
 /// How long to wait for the server's answer.
 pub const TIMEOUT: Duration = Duration::from_secs(4);
 const PROBE_TIMEOUT: Duration = Duration::from_millis(500);
 
 pub fn address() -> SocketAddr {
     SocketAddr::from((HOST, PORT))
+}
+
+pub fn blender_address() -> SocketAddr {
+    SocketAddr::from((HOST, BLENDER_PORT))
 }
 
 /// Quick probe: is Moseng's Hassan listening? (blocks ≤ 0.5 s)
@@ -151,14 +161,18 @@ impl Renderer {
     }
 }
 
-/// What a running Houdini told `ping` (protocol 2; older plugins only say
-/// "pong", which leaves these empty).
+/// What a running Houdini or Blender told `ping` (protocol 2; older
+/// plugins only say "pong", which leaves these empty).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Session {
     pub protocol: u32,
-    /// The open scene file (`untitled.hip` when none was saved).
+    /// `houdini` or `blender`.
+    pub app: String,
+    /// The open scene file (`untitled.hip` when none was saved; empty in a
+    /// Blender that never saved).
     pub hip: String,
-    pub houdini: String,
+    /// The application's version.
+    pub version: String,
     pub unsaved: bool,
 }
 
@@ -167,8 +181,9 @@ impl Session {
         let s = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or("").to_string();
         Self {
             protocol: v.get("protocol").and_then(Value::as_u64).unwrap_or(1) as u32,
+            app: v.get("app").and_then(Value::as_str).unwrap_or("houdini").to_string(),
             hip: s("hip"),
-            houdini: s("houdini"),
+            version: if v.get("blender").is_some() { s("blender") } else { s("houdini") },
             unsaved: v.get("unsaved").and_then(Value::as_bool).unwrap_or(false),
         }
     }
@@ -336,11 +351,19 @@ mod tests {
             "houdini": "20.5.684", "unsaved": true
         })));
         let s = ping_at(addr, Duration::from_secs(2)).unwrap().unwrap();
-        assert_eq!((s.protocol, s.houdini.as_str(), s.unsaved, s.has_file()), (2, "20.5.684", true, true));
+        assert_eq!((s.protocol, s.version.as_str(), s.unsaved, s.has_file()), (2, "20.5.684", true, true));
+        assert_eq!(s.app, "houdini");
         assert_eq!(server.join().unwrap()["action"], "ping");
         // An old plugin: only "pong".
         let old = Session::from_reply(&json!({"status": "pong"}));
         assert_eq!((old.protocol, old.has_file()), (1, false));
+        // Moseng's Hassan for Blender: an unsaved scene has no path.
+        let b = Session::from_reply(&json!({
+            "status": "pong", "protocol": 2, "app": "blender", "hip": "", "blender": "4.5.3", "unsaved": true
+        }));
+        assert_eq!((b.app.as_str(), b.version.as_str(), b.has_file()), ("blender", "4.5.3", false));
+        let b = Session::from_reply(&json!({"app": "blender", "hip": "D:/P/Shot_01_v002.blend", "blender": "4.5.3"}));
+        assert!(b.has_file());
 
         let p = import_cache_payload("D:/c/fire.$F4.bgeo.sc", "fire", "bgeo.sc", Context::Stage);
         assert_eq!((p["action"].as_str(), p["context"].as_str()), (Some("import_cache"), Some("stage")));

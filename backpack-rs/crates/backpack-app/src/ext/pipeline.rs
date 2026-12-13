@@ -27,7 +27,7 @@ use egui::{Align2, CornerRadius, FontId, Id, Rect, RichText, Sense, Stroke, Ui, 
 use crate::event::Event;
 use crate::extension::{Extension, Slot};
 use crate::host::Host;
-use crate::hou::After;
+use crate::hou::{After, Dcc};
 use crate::icons::{self, Icon};
 use crate::pipe::Pick;
 use crate::platform;
@@ -133,7 +133,7 @@ pub struct ProjectBrowser {
 
 fn dcc_icon(dcc: &str) -> Icon {
     match dcc {
-        "houdini" => Icon::Cube,
+        "houdini" | "blender" => Icon::Cube,
         "nuke" | "aftereffects" => Icon::Layers,
         _ => Icon::File,
     }
@@ -407,14 +407,19 @@ impl ProjectBrowser {
             if menu_item(ui, &pal, Icon::Open, "Open", false) {
                 util::open_path(&path);
             }
-            if g.dcc == "houdini" && host.hou.online() && menu_item(ui, &pal, Icon::Send, "Open in Houdini", false) {
-                let payload = houdini::open_scene_payload(&houdini::houdini_path(&path));
-                host.hou.send(
-                    format!("Opening {}", pyfs::file_name(&path)),
-                    payload,
-                    After::Nothing,
-                    &ui.ctx().clone(),
-                );
+            for dcc in [Dcc::Houdini, Dcc::Blender] {
+                if g.dcc == dcc.kind()
+                    && host.link(dcc).online()
+                    && menu_item(ui, &pal, Icon::Send, &format!("Open in {}", dcc.label()), false)
+                {
+                    let payload = houdini::open_scene_payload(&houdini::houdini_path(&path));
+                    host.link_mut(dcc).send(
+                        format!("Opening {}", pyfs::file_name(&path)),
+                        payload,
+                        After::Nothing,
+                        &ui.ctx().clone(),
+                    );
+                }
             }
             for other in files.iter().skip(1) {
                 if menu_item(ui, &pal, Icon::Open, &format!("Open the {} file", pyfs::ext_lower(other)), false) {
@@ -700,15 +705,29 @@ impl ProjectBrowser {
                 host.notify("Path copied".to_string());
             }
             if kind == OutputKind::Product {
-                let online = host.hou.online() && host.hou.session().is_some_and(|s| s.protocol >= 2);
-                for (label, context, tip) in [
-                    ("Houdini", Context::Obj, "Import into /obj (File / Alembic / USD Import SOP)"),
-                    ("Solaris", Context::Stage, "Import into /stage (Reference / Volume / SOP Create LOP)"),
+                for (dcc, label, context, tip) in [
+                    (Dcc::Houdini, "Houdini", Context::Obj, "Import into /obj (File / Alembic / USD Import SOP)"),
+                    (
+                        Dcc::Houdini,
+                        "Solaris",
+                        Context::Stage,
+                        "Import into /stage (Reference / Volume / SOP Create LOP)",
+                    ),
+                    (
+                        Dcc::Blender,
+                        "Blender",
+                        Context::Obj,
+                        "Import into a new collection (Alembic, USD, VDB, OBJ, PLY, STL, FBX, glTF)",
+                    ),
                 ] {
+                    let link = host.link(dcc);
+                    let online = link.online() && link.session().is_some_and(|s| s.protocol >= 2);
                     let r =
                         ui.add_enabled_ui(online, |ui| button(ui, &pal, Kind::Outline, Some(Icon::Send), label)).inner;
                     let r = if online {
                         r.on_hover_text(tip)
+                    } else if dcc == Dcc::Blender {
+                        r.on_disabled_hover_text("Start Moseng's Hassan in Blender")
                     } else {
                         r.on_disabled_hover_text("Start Moseng's Hassan (protocol 2)")
                     };
@@ -716,7 +735,8 @@ impl ProjectBrowser {
                         let path = pyfs::norm_str(&set.houdini_pattern());
                         let payload =
                             houdini::import_cache_payload(&path, &o.name, set.ext.trim_start_matches('.'), context);
-                        host.hou.send(format!("Importing {}", o.name), payload, After::Nothing, &host.ctx.clone());
+                        let ctx = host.ctx.clone();
+                        host.link_mut(dcc).send(format!("Importing {}", o.name), payload, After::Nothing, &ctx);
                     }
                 }
                 if o.versions.iter().filter(|v| !v.label.is_empty()).count() > 1
@@ -1120,6 +1140,7 @@ impl Extension for ProjectBrowser {
     fn ui(&mut self, ui: &mut Ui, host: &mut Host, me: &str) {
         let pal = host.palette;
         host.hou.ensure_started(ui.ctx());
+        host.blend.ensure_started(ui.ctx());
         self.dialogs(ui, host);
         let Some(project) = host.pipe.project.clone() else {
             empty_state(

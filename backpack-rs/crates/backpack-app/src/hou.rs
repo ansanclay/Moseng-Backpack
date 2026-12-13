@@ -1,11 +1,13 @@
 //! The link to a running "Moseng's Hassan", shared by the Houdini
-//! panel and the Project Browser.
+//! panel and the Project Browser — one for Houdini (`host.hou`, port 29700)
+//! and one for Blender (`host.blend`, 29701), which speak the same protocol.
 //!
 //! A probe thread pings every 2 s and learns what Houdini has open
 //! (protocol 2). Requests run on worker threads, so the UI never waits on
 //! the socket; when one finishes, `Host::begin_frame` reports it as a toast
 //! and does what was asked to follow (record the version a save made).
 
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -15,6 +17,38 @@ use std::time::Duration;
 use backpack_core::houdini::{self, Context, Renderer, Session};
 use backpack_core::pipeline::VersionInfo;
 use serde_json::Value;
+
+/// Which application a link talks to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Dcc {
+    #[default]
+    Houdini,
+    Blender,
+}
+
+impl Dcc {
+    pub fn label(self) -> &'static str {
+        match self {
+            Dcc::Houdini => "Houdini",
+            Dcc::Blender => "Blender",
+        }
+    }
+
+    /// Its panel kind, and its name in the pipeline's scene groups (`dcc`).
+    pub fn kind(self) -> &'static str {
+        match self {
+            Dcc::Houdini => "houdini",
+            Dcc::Blender => "blender",
+        }
+    }
+
+    pub fn address(self) -> SocketAddr {
+        match self {
+            Dcc::Houdini => houdini::address(),
+            Dcc::Blender => houdini::blender_address(),
+        }
+    }
+}
 
 /// What to do once a request succeeded.
 pub enum After {
@@ -34,6 +68,7 @@ struct Pending {
 }
 
 pub struct HoudiniLink {
+    pub dcc: Dcc,
     online: Arc<AtomicBool>,
     session: Arc<Mutex<Option<Session>>>,
     started: bool,
@@ -46,7 +81,14 @@ pub struct HoudiniLink {
 
 impl Default for HoudiniLink {
     fn default() -> Self {
+        Self::new(Dcc::Houdini)
+    }
+}
+
+impl HoudiniLink {
+    pub fn new(dcc: Dcc) -> Self {
         Self {
+            dcc,
             online: Arc::new(AtomicBool::new(false)),
             session: Arc::new(Mutex::new(None)),
             started: false,
@@ -57,7 +99,7 @@ impl Default for HoudiniLink {
     }
 }
 
-/// A finished request: (what it was, Houdini's answer, the follow-up).
+/// A finished request: (what it was, the application's answer, the follow-up).
 pub type Done = (String, Result<Value, String>, After);
 
 impl HoudiniLink {
@@ -68,9 +110,10 @@ impl HoudiniLink {
         }
         self.started = true;
         let (online, session, ctx) = (self.online.clone(), self.session.clone(), ctx.clone());
-        let _ = std::thread::Builder::new().name("houdini-probe".into()).spawn(move || {
+        let addr = self.dcc.address();
+        let _ = std::thread::Builder::new().name(format!("{}-probe", self.dcc.kind())).spawn(move || {
             loop {
-                let (now, info) = match houdini::ping_at(houdini::address(), Duration::from_millis(1500)) {
+                let (now, info) = match houdini::ping_at(addr, Duration::from_millis(1500)) {
                     Err(_) => (false, None),
                     // Busy (cooking): still there, what is open unchanged.
                     Ok(None) => (true, session.lock().ok().and_then(|s| s.clone())),
@@ -101,9 +144,9 @@ impl HoudiniLink {
     }
 
     pub fn send(&mut self, what: impl Into<String>, payload: Value, after: After, ctx: &egui::Context) {
-        let ctx = ctx.clone();
+        let (ctx, addr) = (ctx.clone(), self.dcc.address());
         let handle = std::thread::spawn(move || {
-            let r = houdini::send_to(houdini::address(), &payload).map_err(|e| e.to_string());
+            let r = houdini::send_to(addr, &payload).map_err(|e| e.to_string());
             ctx.request_repaint();
             r
         });

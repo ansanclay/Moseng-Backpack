@@ -295,6 +295,8 @@ pub struct Host {
     pub pipe: crate::pipe::Pipeline,
     /// A running Moseng's Hassan.
     pub hou: crate::hou::HoudiniLink,
+    /// A running Moseng's Hassan for Blender.
+    pub blend: crate::hou::HoudiniLink,
     /// The Deadline Telegram bot (started by the app, not in tests).
     pub bot: Option<crate::deadline_bot::Bot>,
     events: Vec<Event>,
@@ -335,6 +337,7 @@ impl Host {
             request_settings: false,
             pipe: crate::pipe::Pipeline::default(),
             hou: crate::hou::HoudiniLink::default(),
+            blend: crate::hou::HoudiniLink::new(crate::hou::Dcc::Blender),
             bot: None,
             events: Vec::new(),
             scan_gen: 0,
@@ -924,7 +927,10 @@ impl Host {
             self.emit(Event::PipelineScanned);
         }
         for done in self.hou.poll() {
-            self.finish_houdini(done);
+            self.finish_houdini(crate::hou::Dcc::Houdini, done);
+        }
+        for done in self.blend.poll() {
+            self.finish_houdini(crate::hou::Dcc::Blender, done);
         }
         if self.job.as_ref().is_some_and(|j| j.handle.is_finished()) {
             let job = self.job.take().expect("checked above");
@@ -1353,14 +1359,30 @@ impl Host {
         });
     }
 
-    /// A Houdini request finished: say how it went, and record a saved
-    /// scene version's note.
-    fn finish_houdini(&mut self, (what, result, after): crate::hou::Done) {
+    /// The link to Houdini or Blender.
+    pub fn link(&self, dcc: crate::hou::Dcc) -> &crate::hou::HoudiniLink {
+        match dcc {
+            crate::hou::Dcc::Houdini => &self.hou,
+            crate::hou::Dcc::Blender => &self.blend,
+        }
+    }
+
+    pub fn link_mut(&mut self, dcc: crate::hou::Dcc) -> &mut crate::hou::HoudiniLink {
+        match dcc {
+            crate::hou::Dcc::Houdini => &mut self.hou,
+            crate::hou::Dcc::Blender => &mut self.blend,
+        }
+    }
+
+    /// A Houdini / Blender request finished: say how it went, and record a
+    /// saved scene version's note.
+    fn finish_houdini(&mut self, dcc: crate::hou::Dcc, (what, result, after): crate::hou::Done) {
         use backpack_core::pipeline::scenes;
+        let app = dcc.label();
         let reply = match result {
             Ok(v) => v,
             Err(e) => {
-                self.notify(format!("{what}: Houdini did not answer ({e})"));
+                self.notify(format!("{what}: {app} did not answer ({e})"));
                 return;
             }
         };
@@ -1379,7 +1401,7 @@ impl Host {
                     if let Err(e) = scenes::save_info(&project, &dir, &scenes::group_of(&path), &label, info) {
                         log::warn!("recording the version note failed: {e}");
                     }
-                    self.notify(format!("Houdini saved {}", pyfs::file_name(&path)));
+                    self.notify(format!("{app} saved {}", pyfs::file_name(&path)));
                 }
                 self.pipe.rescan(&self.ctx.clone());
             }

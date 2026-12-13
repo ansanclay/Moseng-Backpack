@@ -9,8 +9,13 @@
 //!   wired Explorer, into `/mat`, or — in Solaris — into the Material
 //!   Library LOP active in Houdini, for Redshift, Karma, MaterialX or Arnold.
 //!
-//! Connection, requests and follow-ups live in `host.hou` (shared with the
-//! Project Browser); nothing here waits on the socket.
+//! The same panel, kind `blender`, talks to Moseng's Hassan for Blender
+//! (TCP 29701): scenes as above; a material becomes a Principled BSDF
+//! material on the selected objects, a texture an Image Texture in the
+//! active object's material, a plant collections of its variations.
+//!
+//! Connection, requests and follow-ups live in `host.hou` / `host.blend`
+//! (shared with the Project Browser); nothing here waits on the socket.
 
 use std::path::{Path, PathBuf};
 
@@ -22,14 +27,24 @@ use egui::{Id, RichText, Ui};
 
 use crate::extension::{Extension, Slot};
 use crate::host::{Host, Item};
-use crate::hou::After;
+use crate::hou::{After, Dcc};
 use crate::icons::Icon;
 use crate::theme;
 use crate::util;
 use crate::widgets::{Kind, Seg, Tone, badge, button, caption, divider, modal, modal_title, segmented, text_field};
 
-const OFFLINE_HELP: &str = "Moseng's Hassan is not running.\n\
-                            In Houdini, open the Moseng's Hassan shelf and press Start Hassan.";
+fn offline_help(dcc: Dcc) -> &'static str {
+    match dcc {
+        Dcc::Houdini => {
+            "Moseng's Hassan is not running.\n\
+             In Houdini, open the Moseng's Hassan shelf and press Start Hassan."
+        }
+        Dcc::Blender => {
+            "Moseng's Hassan for Blender is not running.\n\
+             Install the hassan_blender extension, then press Start Hassan in the 3D View's Hassan tab."
+        }
+    }
+}
 
 /// Saving the open scene as a version: where to, and its comment.
 struct SaveDialog {
@@ -41,6 +56,7 @@ struct SaveDialog {
 
 #[derive(Default)]
 pub struct Houdini {
+    dcc: Dcc,
     save: Option<SaveDialog>,
     /// The shot an unsaved / outside scene is saved into.
     shot: Option<String>,
@@ -67,9 +83,14 @@ fn with_ext_of(next: &Path, hip: &str) -> PathBuf {
 }
 
 impl Houdini {
+    pub fn new(dcc: Dcc) -> Self {
+        Self { dcc, ..Self::default() }
+    }
+
     fn scene_section(&mut self, ui: &mut Ui, host: &mut Host) {
         let pal = host.palette;
-        let Some(session) = host.hou.session().filter(|s| s.protocol >= 2) else {
+        let app = self.dcc.label();
+        let Some(session) = host.link(self.dcc).session().filter(|s| s.protocol >= 2) else {
             ui.label(
                 RichText::new("Update Moseng's Hassan to save scene versions from here (protocol 2).")
                     .size(11.5)
@@ -77,9 +98,10 @@ impl Houdini {
             );
             return;
         };
-        caption(ui, &pal, "Open in Houdini");
+        caption(ui, &pal, &format!("Open in {app}"));
         ui.add_space(2.0);
-        let name = if session.has_file() { pyfs::file_name(Path::new(&session.hip)) } else { "untitled.hip".into() };
+        let untitled = if self.dcc == Dcc::Blender { "untitled.blend" } else { "untitled.hip" };
+        let name = if session.has_file() { pyfs::file_name(Path::new(&session.hip)) } else { untitled.into() };
         ui.horizontal(|ui| {
             ui.add(egui::Label::new(RichText::new(&name).font(theme::mono(12.5)).color(pal.text)).truncate());
             if session.unsaved {
@@ -107,7 +129,9 @@ impl Houdini {
                 let next = with_ext_of(&g.next_version_path(), &session.hip);
                 let text = format!("Save as {}…", scenes::version_label_of(&next));
                 let r = ui
-                    .add_enabled_ui(!host.hou.busy(), |ui| button(ui, &pal, Kind::Primary, Some(Icon::Plus), &text))
+                    .add_enabled_ui(!host.link(self.dcc).busy(), |ui| {
+                        button(ui, &pal, Kind::Primary, Some(Icon::Plus), &text)
+                    })
                     .inner;
                 if r.on_hover_text(next.display().to_string()).clicked() {
                     self.save = Some(SaveDialog {
@@ -138,19 +162,24 @@ impl Houdini {
                 }
                 let current = self.shot.clone().unwrap_or_default();
                 ui.horizontal(|ui| {
-                    egui::ComboBox::from_id_salt("houdini-shot").selected_text(&current).width(140.0).show_ui(
-                        ui,
-                        |ui| {
+                    egui::ComboBox::from_id_salt((self.dcc.kind(), "shot"))
+                        .selected_text(&current)
+                        .width(140.0)
+                        .show_ui(ui, |ui| {
                             for e in &shots {
                                 ui.selectable_value(&mut self.shot, Some(e.name.clone()), &e.name);
                             }
-                        },
-                    );
+                        });
                     let Some(entity) = shots.iter().find(|e| e.name == current) else { return };
                     let project_name = scan.as_ref().map(|s| s.name.clone()).unwrap_or_default();
-                    let Some(mut path) =
-                        scenes::new_scene_path(&host.pipe.cfg, &project_name, &entity.dir, &entity.name, "", "houdini")
-                    else {
+                    let Some(mut path) = scenes::new_scene_path(
+                        &host.pipe.cfg,
+                        &project_name,
+                        &entity.dir,
+                        &entity.name,
+                        "",
+                        self.dcc.kind(),
+                    ) else {
                         return;
                     };
                     // Taken (a scene of that name exists): the next free version.
@@ -163,7 +192,7 @@ impl Houdini {
                         }
                     }
                     let r = ui
-                        .add_enabled_ui(!host.hou.busy(), |ui| {
+                        .add_enabled_ui(!host.link(self.dcc).busy(), |ui| {
                             button(ui, &pal, Kind::Outline, Some(Icon::Plus), "Save into shot…")
                         })
                         .inner;
@@ -186,7 +215,8 @@ impl Houdini {
         let pal = host.palette;
         let mut close = false;
         let mut go = false;
-        let r = modal(ui.ctx(), &pal, Id::new("houdini-save"), 420.0, |ui| {
+        let app = self.dcc.label();
+        let r = modal(ui.ctx(), &pal, Id::new((self.dcc.kind(), "save")), 420.0, |ui| {
             modal_title(ui, &pal, &d.title);
             ui.label(RichText::new(d.path.display().to_string()).font(theme::mono(10.5)).color(pal.faint));
             ui.add_space(8.0);
@@ -199,7 +229,7 @@ impl Houdini {
             go |= ui.input(|i| i.key_pressed(egui::Key::Enter));
             ui.add_space(14.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                go |= button(ui, &pal, Kind::Primary, None, "Save in Houdini").clicked();
+                go |= button(ui, &pal, Kind::Primary, None, &format!("Save in {app}")).clicked();
                 close |= button(ui, &pal, Kind::Ghost, None, "Cancel").clicked();
             });
         });
@@ -212,11 +242,12 @@ impl Houdini {
                 from: d.from.clone(),
             };
             let payload = houdini::save_scene_payload(&houdini::houdini_path(&d.path));
-            host.hou.send(
-                "Saving in Houdini",
+            let ctx = host.ctx.clone();
+            host.link_mut(self.dcc).send(
+                format!("Saving in {app}"),
                 payload,
                 After::RecordVersion { project: project.to_path_buf(), info },
-                &host.ctx.clone(),
+                &ctx,
             );
             self.save = None;
         } else if close {
@@ -226,8 +257,9 @@ impl Houdini {
 
     fn send_section(&mut self, ui: &mut Ui, host: &mut Host, me: &str) {
         let pal = host.palette;
-        let online = host.hou.online();
-        caption(ui, &pal, "Send to Houdini");
+        let dcc = self.dcc;
+        let online = host.link(dcc).online();
+        caption(ui, &pal, &format!("Send to {}", dcc.label()));
         ui.add_space(4.0);
         // What would be sent: a material, or a single texture, selected in
         // the Explorer wired into this panel.
@@ -247,7 +279,11 @@ impl Houdini {
         }
         let (payload, name, detail, action) = match item {
             Some(Item::Material(m)) => {
-                let action = if host.hou.context == Context::Stage { "Build in Solaris" } else { "Build RS Material" };
+                let action = match dcc {
+                    Dcc::Blender => "Build material",
+                    Dcc::Houdini if host.hou.context == Context::Stage => "Build in Solaris",
+                    Dcc::Houdini => "Build RS Material",
+                };
                 (
                     Some(houdini::material_from_scan(m)),
                     m.name.clone(),
@@ -257,7 +293,8 @@ impl Houdini {
             }
             Some(Item::Asset(a)) if a.asset_type == "texture" => {
                 let sub = if a.sub_type.is_empty() { "albedo" } else { a.sub_type.as_str() };
-                (Some(houdini::image_from_scan(a)), a.filename.clone(), sub.to_string(), "Add to RS Builder")
+                let action = if dcc == Dcc::Blender { "Add to active material" } else { "Add to RS Builder" };
+                (Some(houdini::image_from_scan(a)), a.filename.clone(), sub.to_string(), action)
             }
             _ => (None, String::new(), String::new(), ""),
         };
@@ -269,24 +306,27 @@ impl Houdini {
         ui.label(RichText::new(&detail).size(11.5).color(pal.muted));
         ui.add_space(6.0);
         let is_material = matches!(item, Some(Item::Material(_)));
+        // Solaris and its renderers are Houdini's.
+        let houdini_material = is_material && dcc == Dcc::Houdini;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
             let r = ui
-                .add_enabled_ui(online && !host.hou.busy(), |ui| {
+                .add_enabled_ui(online && !host.link(dcc).busy(), |ui| {
                     button(ui, &pal, Kind::Primary, Some(Icon::Send), action)
                 })
                 .inner;
-            let r = if online { r } else { r.on_disabled_hover_text(OFFLINE_HELP) };
+            let r = if online { r } else { r.on_disabled_hover_text(offline_help(dcc)) };
             if r.clicked() {
                 let payload = houdini::with_library(payload, host.root.as_deref());
-                let payload = if is_material {
+                let payload = if houdini_material {
                     houdini::with_context(payload, host.hou.context, host.hou.renderer)
                 } else {
                     payload
                 };
-                host.hou.send(name.clone(), payload, After::Nothing, &host.ctx.clone());
+                let ctx = host.ctx.clone();
+                host.link_mut(dcc).send(name.clone(), payload, After::Nothing, &ctx);
             }
-            if is_material {
+            if houdini_material {
                 let targets = [Seg::Text("/mat"), Seg::Text("Solaris")];
                 let current = usize::from(host.hou.context == Context::Stage);
                 if let Some(i) = segmented(ui, &pal, "houdini-context", &targets, Some(current), true) {
@@ -294,7 +334,7 @@ impl Houdini {
                 }
             }
         });
-        if is_material && host.hou.context == Context::Stage {
+        if houdini_material && host.hou.context == Context::Stage {
             ui.add_space(6.0);
             let renderers = Renderer::ALL.map(|r| Seg::Text(r.label()));
             let current = Renderer::ALL.iter().position(|r| *r == host.hou.renderer);
@@ -327,7 +367,8 @@ impl Houdini {
         max: u32,
     ) {
         let pal = host.palette;
-        let online = host.hou.online();
+        let dcc = self.dcc;
+        let online = host.link(dcc).online();
         ui.add(egui::Label::new(RichText::new(name).font(theme::mono(12.5)).color(pal.text)).truncate());
         ui.label(
             RichText::new(format!("3D plant · {} · LOD 0–{max}", util::plural(count, "variation", "variations")))
@@ -338,22 +379,27 @@ impl Houdini {
         self.plant_lod = self.plant_lod.min(max);
         let labels: Vec<String> = (0..=max).map(|l| format!("LOD{l}")).collect();
         let segs: Vec<Seg> = labels.iter().map(|l| Seg::Text(l)).collect();
-        if let Some(i) = segmented(ui, &pal, "houdini-plant-lod", &segs, Some(self.plant_lod as usize), true) {
+        if let Some(i) =
+            segmented(ui, &pal, format!("{}-plant-lod", dcc.kind()), &segs, Some(self.plant_lod as usize), true)
+        {
             self.plant_lod = i as u32;
         }
         ui.add_space(6.0);
-        let renderers = Renderer::ALL.map(|r| Seg::Text(r.label()));
-        let current = Renderer::ALL.iter().position(|r| *r == host.hou.renderer);
-        if let Some(i) = segmented(ui, &pal, "houdini-renderer", &renderers, current, true) {
-            host.hou.renderer = Renderer::ALL[i];
+        if dcc == Dcc::Houdini {
+            let renderers = Renderer::ALL.map(|r| Seg::Text(r.label()));
+            let current = Renderer::ALL.iter().position(|r| *r == host.hou.renderer);
+            if let Some(i) = segmented(ui, &pal, "houdini-renderer", &renderers, current, true) {
+                host.hou.renderer = Renderer::ALL[i];
+            }
+            ui.add_space(6.0);
         }
-        ui.add_space(6.0);
+        let action = if dcc == Dcc::Blender { "Import plant" } else { "Build plant in Solaris" };
         let r = ui
-            .add_enabled_ui(online && !host.hou.busy(), |ui| {
-                button(ui, &pal, Kind::Primary, Some(Icon::Send), "Build plant in Solaris")
+            .add_enabled_ui(online && !host.link(dcc).busy(), |ui| {
+                button(ui, &pal, Kind::Primary, Some(Icon::Send), action)
             })
             .inner;
-        let r = if online { r } else { r.on_disabled_hover_text(OFFLINE_HELP) };
+        let r = if online { r } else { r.on_disabled_hover_text(offline_help(dcc)) };
         if r.clicked() {
             // Reads the texture folders: only on the click, never per frame.
             let payload = match host.pane_for(me).and_then(|p| p.item(path)) {
@@ -362,8 +408,20 @@ impl Houdini {
             };
             if let Some(payload) = payload {
                 let payload = houdini::with_library(payload, host.root.as_deref());
-                host.hou.send(name.to_string(), payload, After::Nothing, &host.ctx.clone());
+                let ctx = host.ctx.clone();
+                host.link_mut(dcc).send(name.to_string(), payload, After::Nothing, &ctx);
             }
+        }
+        if dcc == Dcc::Blender {
+            ui.label(
+                RichText::new(
+                    "Makes a <plant> collection with one collection per variation (at the nearest LOD it has), \
+                     using the Atlas material — ready for a Collection Info node.",
+                )
+                .size(11.0)
+                .color(pal.muted),
+            );
+            return;
         }
         ui.label(
             RichText::new(
@@ -377,11 +435,11 @@ impl Houdini {
 
 impl Extension for Houdini {
     fn kind(&self) -> &'static str {
-        "houdini"
+        self.dcc.kind()
     }
 
     fn title(&self, _host: &Host, _me: &str) -> String {
-        "Houdini".into()
+        self.dcc.label().into()
     }
 
     fn default_slot(&self) -> Slot {
@@ -389,29 +447,31 @@ impl Extension for Houdini {
     }
 
     fn ui(&mut self, ui: &mut Ui, host: &mut Host, me: &str) {
-        host.hou.ensure_started(ui.ctx());
+        let dcc = self.dcc;
+        host.link_mut(dcc).ensure_started(ui.ctx());
         let pal = host.palette;
-        let online = host.hou.online();
+        let link = host.link(dcc);
+        let online = link.online();
         ui.horizontal(|ui| {
             if online {
                 badge(ui, &pal, Some(Icon::Check), "Connected", Tone::Ok);
-                if let Some(v) = host.hou.session().map(|s| s.houdini).filter(|v| !v.is_empty()) {
-                    ui.label(RichText::new(format!("Houdini {v}")).size(11.5).color(pal.muted));
+                if let Some(v) = link.session().map(|s| s.version).filter(|v| !v.is_empty()) {
+                    ui.label(RichText::new(format!("{} {v}", dcc.label())).size(11.5).color(pal.muted));
                 }
             } else {
                 badge(ui, &pal, None, "Offline", Tone::Neutral);
             }
-            if host.hou.busy() {
+            if link.busy() {
                 ui.add(egui::Spinner::new().size(12.0).color(pal.muted));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let address = format!("127.0.0.1:{}", houdini::PORT);
+                let address = dcc.address().to_string();
                 ui.label(RichText::new(address).font(theme::mono(10.5)).color(pal.faint));
             });
         });
         ui.add_space(6.0);
         if !online {
-            ui.label(RichText::new(OFFLINE_HELP).size(11.5).color(pal.muted));
+            ui.label(RichText::new(offline_help(dcc)).size(11.5).color(pal.muted));
             ui.add_space(8.0);
         } else {
             self.scene_section(ui, host);
