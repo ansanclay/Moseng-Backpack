@@ -79,7 +79,16 @@ fn wait_for_exit(pid: u32, timeout: Duration) {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn wait_for_exit(pid: u32, timeout: Duration) {
+    let proc = std::path::PathBuf::from(format!("/proc/{pid}"));
+    let start = std::time::Instant::now();
+    while proc.exists() && start.elapsed() < timeout {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn wait_for_exit(_pid: u32, timeout: Duration) {
     std::thread::sleep(timeout.min(Duration::from_secs(2)));
 }
@@ -167,6 +176,8 @@ pub struct Updater {
     exe: Option<PathBuf>,
     /// Running from a cargo target folder: told about releases, never swapped.
     pub dev: bool,
+    /// Installed by the system package manager (`/usr/bin`): told, never swapped.
+    pub packaged: bool,
     pub current: Version,
     pub backpack: Found,
     pub hassan: Found,
@@ -216,6 +227,7 @@ impl Updater {
         let api = std::env::var("BACKPACK_UPDATE_API").ok().filter(|s| !s.trim().is_empty());
         Self {
             dev: exe.as_deref().is_none_or(up::is_dev_build),
+            packaged: exe.as_deref().is_some_and(up::is_system_package),
             installed: exe.as_deref().is_some_and(up::is_installed),
             exe,
             config,
@@ -425,7 +437,7 @@ impl Updater {
             repaint.request_repaint();
         };
         let exe = self.exe.clone();
-        let dev = self.dev;
+        let dev = self.dev || self.packaged;
         let folder = PathBuf::from(self.config.hassan_folder.trim());
         let ctx = ctx.clone();
         self.failed = None;
@@ -634,6 +646,8 @@ pub fn dialog(ctx: &egui::Context, pal: &Palette, u: &mut Updater) -> DialogActi
                 line(ui, format!("This is {}", u.current), pal.text);
                 if u.dev {
                     badge(ui, pal, None, "development build", Tone::Warn);
+                } else if u.packaged {
+                    badge(ui, pal, None, "system package", Tone::Warn);
                 }
             });
             if let Some(r) = u.backpack_update() {
@@ -644,6 +658,13 @@ pub fn dialog(ctx: &egui::Context, pal: &Palette, u: &mut Updater) -> DialogActi
                     line(
                         ui,
                         "A build from a cargo target folder isn't replaced: pull and build, or use the release.",
+                        pal.muted,
+                    );
+                    ui.add_space(4.0);
+                } else if u.packaged {
+                    line(
+                        ui,
+                        "Installed by the package manager: build the new package (installer/linux/arch) and install it.",
                         pal.muted,
                     );
                     ui.add_space(4.0);
@@ -658,6 +679,7 @@ pub fn dialog(ctx: &egui::Context, pal: &Palette, u: &mut Updater) -> DialogActi
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     if !u.dev
+                        && !u.packaged
                         && ui
                             .add_enabled_ui(busy.is_none(), |ui| {
                                 button(ui, pal, Kind::Primary, Some(Icon::Download), "Install and restart")
@@ -788,6 +810,9 @@ pub fn settings_page(ui: &mut Ui, pal: &Palette, cfg: &mut UpdateConfig, u: &Upd
             if u.dev {
                 badge(ui, pal, None, "development build", Tone::Warn)
                     .on_hover_text("Running from a cargo target folder: told about releases, never replaced");
+            } else if u.packaged {
+                badge(ui, pal, None, "system package", Tone::Warn)
+                    .on_hover_text("Installed by the package manager: told about releases, never replaced");
             }
         });
         let state = if let Some(r) = u.backpack_update() {

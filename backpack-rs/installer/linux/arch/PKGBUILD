@@ -1,0 +1,48 @@
+# Moseng's Backpack as an Arch / CachyOS package, built from this checkout:
+#
+#   cd backpack-rs/installer/linux/arch
+#   makepkg -f            # (add --nodeps when cargo comes from rustup, not pacman)
+#   sudo pacman -U moseng-backpack-<version>-1-x86_64.pkg.tar.zst
+#
+# Installs /usr/bin/moseng-backpack, its app-menu entry and icon. A copy in
+# /usr/bin never replaces itself: its Updates dialog only tells about new
+# releases; build and install the new package instead. Settings, the layout,
+# sidecars and previews live elsewhere, so `pacman -R moseng-backpack` leaves
+# them. makepkg's own files (src/, pkg/, *.pkg.tar.zst) stay in this folder
+# and are gitignored; cargo builds into backpack-rs/target/pkg-build. On an
+# NTFS / exFAT drive (no Unix permissions) build elsewhere: BUILDDIR=/tmp/mb makepkg -f
+
+pkgname=moseng-backpack
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Moseng's Backpack — asset library and project browser"
+arch=('x86_64')
+url="https://github.com/ansanclay/Moseng-Backpack"
+license=('LicenseRef-custom')
+# The window: OpenGL (libglvnd), Wayland or X11, keyboard maps (all loaded at run time).
+depends=('gcc-libs' 'glibc' 'libglvnd' 'libxkbcommon' 'wayland' 'libx11')
+makedepends=('cargo')
+optdepends=('xdg-desktop-portal: folder and file pickers'
+            'dbus: "Show in folder" selects the file in the file manager')
+options=('!lto' '!debug')
+
+_rs="$startdir/../../.."
+
+pkgver() {
+    sed -n '/^\[package\]/,/^\[/s/^version *= *"\(.*\)"/\1/p' "$_rs/crates/backpack-app/Cargo.toml" | head -n1
+}
+
+build() {
+    cd "$_rs"
+    cargo build --release --locked -p backpack-app --target-dir "$_rs/target/pkg-build"
+}
+
+package() {
+    local linux="$_rs/installer/linux"
+    install -Dm755 "$_rs/target/pkg-build/release/backpack-app" "$pkgdir/usr/bin/moseng-backpack"
+    # A Windows checkout has CRLF line ends.
+    tr -d '\r' < "$linux/moseng-backpack.desktop" > moseng-backpack.desktop
+    install -Dm644 moseng-backpack.desktop "$pkgdir/usr/share/applications/moseng-backpack.desktop"
+    install -Dm644 "$_rs/crates/backpack-app/assets/icon.png" \
+        "$pkgdir/usr/share/icons/hicolor/256x256/apps/moseng-backpack.png"
+}

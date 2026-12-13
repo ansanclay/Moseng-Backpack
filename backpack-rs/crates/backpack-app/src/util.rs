@@ -23,9 +23,49 @@ pub fn reveal(path: &Path) {
             return;
         }
     }
+    // Linux: the file manager's D-Bus interface (Dolphin, Nautilus, Nemo…)
+    // opens the folder with the file selected.
+    #[cfg(target_os = "linux")]
+    {
+        let uri = file_uri(&std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()));
+        let shown = std::process::Command::new("dbus-send")
+            .args([
+                "--session",
+                "--print-reply",
+                "--dest=org.freedesktop.FileManager1",
+                "--type=method_call",
+                "/org/freedesktop/FileManager1",
+                "org.freedesktop.FileManager1.ShowItems",
+            ])
+            .arg(format!("array:string:{uri}"))
+            .arg("string:")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if shown {
+            return;
+        }
+    }
     if let Some(parent) = path.parent() {
         open_path(parent);
     }
+}
+
+/// `file:///…` with the path's bytes percent-encoded (and `,`, which
+/// dbus-send would split an array on).
+#[cfg(target_os = "linux")]
+fn file_uri(path: &Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    let mut uri = String::from("file://");
+    for &b in path.as_os_str().as_bytes() {
+        if b.is_ascii_alphanumeric() || b"/-._~".contains(&b) {
+            uri.push(b as char);
+        } else {
+            uri.push_str(&format!("%{b:02X}"));
+        }
+    }
+    uri
 }
 
 pub fn human_size(n: u64) -> String {

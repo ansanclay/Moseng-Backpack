@@ -1,9 +1,12 @@
-//! Windows helpers: the drive list for Settings (port of
-//! `platform_utils.get_available_drives`) and the local clock for log lines.
+//! OS helpers: the drive list for Settings (port of
+//! `platform_utils.get_available_drives`), the local clock, the Recycle Bin /
+//! Trash. On Windows a "drive" is a letter (`D`); on Linux it is a mount
+//! point (`/run/media/me/PLAY`). Settings keep it in `drive_letter` either way.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub struct DriveInfo {
+    /// The drive letter (Windows) or mount point (Linux).
     pub letter: String,
     pub label: String,
     pub free_gb: f64,
@@ -15,8 +18,24 @@ impl DriveInfo {
     pub fn display_name(&self) -> String {
         let label = if self.label.is_empty() { String::new() } else { format!(" [{}]", self.label) };
         let db = if self.has_library { " (DB)" } else { "" };
-        format!("{}:{label} - {:.1}GB free{db}", self.letter, self.free_gb)
+        format!("{}{label} - {:.1}GB free{db}", drive_text(&self.letter), self.free_gb)
     }
+}
+
+/// A drive as Settings stores it, for display: `D:` or `/mnt/library`.
+pub fn drive_text(drive: &str) -> String {
+    if cfg!(windows) { format!("{drive}:") } else { drive.to_string() }
+}
+
+/// The drive as typed / stored, cleaned: `D:` → `D`; a path keeps its form.
+pub fn normalize_drive(drive: &str) -> String {
+    let d = drive.trim();
+    if cfg!(windows) { d.trim_end_matches(':').to_string() } else { d.to_string() }
+}
+
+/// The library folder on a drive: `D:\BACKPACK`, or `<mount>/BACKPACK`.
+pub fn library_root(drive: &str) -> PathBuf {
+    if cfg!(windows) { PathBuf::from(format!("{drive}:\\BACKPACK")) } else { Path::new(drive).join("BACKPACK") }
 }
 
 /// Fixed, removable and network drives, A–Z.
@@ -68,9 +87,119 @@ pub fn available_drives() -> Vec<DriveInfo> {
     out
 }
 
-#[cfg(not(windows))]
+/// Mount points that can hold a library: `/`, `/home`, removable media
+/// (`/run/media`, `/media`), `/mnt/*` and network shares — no pseudo or
+/// system file systems.
+#[cfg(unix)]
 pub fn available_drives() -> Vec<DriveInfo> {
-    Vec::new()
+    let Ok(mounts) = std::fs::read_to_string("/proc/self/mounts") else { return Vec::new() };
+    let mut out: Vec<DriveInfo> = Vec::new();
+    for line in mounts.lines() {
+        let mut fields = line.split_whitespace();
+        let (Some(_dev), Some(point), Some(fs)) = (fields.next(), fields.next(), fields.next()) else { continue };
+        let point = unescape_mount(point);
+        if !is_storage_mount(&point, fs) || out.iter().any(|d| d.letter == point) {
+            continue;
+        }
+        let path = Path::new(&point);
+        let Some(free) = free_bytes(path) else { continue };
+        out.push(DriveInfo {
+            label: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            free_gb: free as f64 / (1024.0 * 1024.0 * 1024.0),
+            has_library: path.join("BACKPACK").is_dir(),
+            letter: point,
+        });
+    }
+    out.sort_by(|a, b| a.letter.cmp(&b.letter));
+    out
+}
+
+/// `/proc/mounts` writes spaces, tabs and backslashes as octal `\040` etc.
+#[cfg(unix)]
+fn unescape_mount(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'\\' && i + 3 < b.len() && b[i + 1..i + 4].iter().all(|c| (b'0'..=b'7').contains(c)) {
+            out.push((b[i + 1] - b'0') * 64 + (b[i + 2] - b'0') * 8 + (b[i + 3] - b'0'));
+            i += 4;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+#[cfg(unix)]
+fn is_storage_mount(point: &str, fs: &str) -> bool {
+    const NETWORK: &[&str] = &["nfs", "nfs4", "cifs", "smb3", "fuse.sshfs", "fuse.rclone", "9p"];
+    const PSEUDO: &[&str] = &[
+        "proc",
+        "sysfs",
+        "devtmpfs",
+        "devpts",
+        "tmpfs",
+        "cgroup",
+        "cgroup2",
+        "securityfs",
+        "pstore",
+        "bpf",
+        "debugfs",
+        "tracefs",
+        "configfs",
+        "fusectl",
+        "mqueue",
+        "hugetlbfs",
+        "autofs",
+        "efivarfs",
+        "binfmt_misc",
+        "ramfs",
+        "squashfs",
+        "overlay",
+        "nsfs",
+        "fuse.portal",
+        "fuse.gvfsd-fuse",
+    ];
+    if PSEUDO.contains(&fs) {
+        return false;
+    }
+    let user =
+        point == "/" || point == "/home" || ["/run/media/", "/media/", "/mnt/"].iter().any(|p| point.starts_with(p));
+    user || NETWORK.contains(&fs)
+}
+
+#[cfg(unix)]
+fn free_bytes(path: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    // SAFETY: `c` is a NUL-terminated path; statvfs only writes `st`.
+    let st = unsafe {
+        let mut st: libc::statvfs = std::mem::zeroed();
+        if libc::statvfs(c.as_ptr(), &mut st) != 0 {
+            return None;
+        }
+        st
+    };
+    Some(st.f_bavail as u64 * st.f_frsize as u64)
+}
+
+/// Local broken-down time for seconds since 1970.
+#[cfg(unix)]
+fn local_tm(secs: i64) -> libc::tm {
+    let t = secs as libc::time_t;
+    // SAFETY: localtime_r only reads `t` and writes `tm`.
+    unsafe {
+        let mut tm: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&t, &mut tm);
+        tm
+    }
+}
+
+#[cfg(unix)]
+fn now_secs() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
 /// Local wall-clock time as `HH:MM:SS`.
@@ -86,10 +215,10 @@ pub fn local_hms() -> String {
     format!("{:02}:{:02}:{:02}", t.wHour, t.wMinute, t.wSecond)
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
 pub fn local_hms() -> String {
-    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    format!("{:02}:{:02}:{:02}", secs / 3600 % 24, secs / 60 % 60, secs % 60)
+    let t = local_tm(now_secs());
+    format!("{:02}:{:02}:{:02}", t.tm_hour, t.tm_min, t.tm_sec)
 }
 
 /// The local wall clock as `deadline::civil` seconds (Deadline's times are
@@ -113,9 +242,17 @@ pub fn local_civil() -> i64 {
     )
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
 pub fn local_civil() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+    let t = local_tm(now_secs());
+    backpack_core::deadline::civil(
+        t.tm_year as i64 + 1900,
+        t.tm_mon as u32 + 1,
+        t.tm_mday as u32,
+        t.tm_hour as u32,
+        t.tm_min as u32,
+        t.tm_sec as u32,
+    )
 }
 
 /// Seconds since 1970 (UTC) as local `YYYY-MM-DD HH:MM`.
@@ -142,9 +279,13 @@ pub fn local_datetime(epoch: f64) -> String {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
 pub fn local_datetime(epoch: f64) -> String {
-    format!("{epoch:.0}")
+    if epoch <= 0.0 {
+        return String::new();
+    }
+    let t = local_tm(epoch as i64);
+    format!("{:04}-{:02}-{:02} {:02}:{:02}", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min)
 }
 
 /// Move files and folders to the Recycle Bin in one undoable operation.
@@ -188,7 +329,17 @@ pub fn recycle(paths: &[std::path::PathBuf]) -> Result<(), String> {
     }
 }
 
-#[cfg(not(windows))]
+/// Move files and folders to the desktop's Trash (freedesktop.org spec, the
+/// one Dolphin / Nautilus show and restore from).
+#[cfg(target_os = "linux")]
+pub fn recycle(paths: &[std::path::PathBuf]) -> Result<(), String> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    trash::delete_all(paths).map_err(|e| e.to_string())
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn recycle(paths: &[std::path::PathBuf]) -> Result<(), String> {
     for p in paths {
         let r = if p.is_dir() { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) };
@@ -213,6 +364,20 @@ pub fn allow_foreground() {}
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn mount_points_and_library_roots() {
+        assert_eq!(super::unescape_mount(r"/run/media/me/My\040Disk"), "/run/media/me/My Disk");
+        assert_eq!(super::unescape_mount(r"/mnt/a\134b"), r"/mnt/a\b");
+        assert!(super::is_storage_mount("/run/media/me/PLAY", "ntfs3"));
+        assert!(super::is_storage_mount("/srv/share", "cifs"));
+        assert!(!super::is_storage_mount("/run/user/1000", "tmpfs"));
+        assert!(!super::is_storage_mount("/boot", "vfat"));
+        assert_eq!(super::library_root("/mnt/lib"), std::path::Path::new("/mnt/lib/BACKPACK"));
+        assert_eq!(super::normalize_drive(" /mnt/lib "), "/mnt/lib");
+        assert_eq!(super::local_datetime(0.0), "");
+    }
+
     /// Touches the real Recycle Bin, so it only runs when asked:
     /// `cargo test -p backpack-app recycle -- --ignored`.
     #[test]

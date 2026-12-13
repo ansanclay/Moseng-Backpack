@@ -1,0 +1,87 @@
+# Moseng's Backpack release for Windows and Linux from one tag:
+#
+#   git tag -a v<version> -m "Moseng's Backpack <version>" && git push origin <branch> v<version>
+#
+# builds both with backpack-rs/tools/release.py (Windows: the portable exe and
+# the Inno Setup setup; Linux: the bare binary and the tarball), then creates
+# the GitHub release with every file and one SHA256SUMS.txt — the names the
+# app's updater looks for (backpack-core/src/update.rs). The tag must be
+# v<backpack-app's Cargo.toml version>.
+
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Inno Setup
+        run: choco install innosetup --no-progress -y
+      - name: Build
+        run: python backpack-rs/tools/release.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: backpack-rs/dist/*/MosengBackpack-*
+          if-no-files-found: error
+
+  linux:
+    runs-on: ubuntu-latest
+    # Built on an older glibc (Ubuntu 22.04: 2.35) so the binary runs on
+    # current distributions too, not only on the newest.
+    container: ubuntu:22.04
+    steps:
+      - name: Build tools
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends build-essential curl ca-certificates git python3
+      - uses: actions/checkout@v4
+      - name: Rust
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Tag matches the version
+        run: |
+          version=$(python3 -c "import sys; sys.path.insert(0, 'backpack-rs/tools'); import release; print(release.app_version())")
+          [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "tag $GITHUB_REF_NAME is not v$version (crates/backpack-app/Cargo.toml)"; exit 1; }
+      - name: Build
+        run: python3 backpack-rs/tools/release.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: backpack-rs/dist/*/MosengBackpack-*
+          if-no-files-found: error
+
+  publish:
+    needs: [windows, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Collect and checksum
+        run: |
+          mkdir release
+          find artifacts -type f -name 'MosengBackpack-*' -exec mv {} release/ \;
+          cd release
+          sha256sum MosengBackpack-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" release/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" release/* --verify-tag \
+              --title "Moseng's Backpack ${GITHUB_REF_NAME#v}" --generate-notes
+          fi

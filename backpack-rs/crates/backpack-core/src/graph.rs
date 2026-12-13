@@ -310,7 +310,13 @@ mod tests {
     #[test]
     fn common_path_like_ntpath() {
         let p = |s: &str| PathBuf::from(s);
-        assert_eq!(common_path(&[p("D:/a/b/c"), p("D:/a/b/d"), p("d:/A/b")]), Some(p("D:/a/b")));
-        assert_eq!(common_path(&[p("D:/a"), p("E:/a")]), None);
+        if cfg!(windows) {
+            assert_eq!(common_path(&[p("D:/a/b/c"), p("D:/a/b/d"), p("d:/A/b")]), Some(p("D:/a/b")));
+            assert_eq!(common_path(&[p("D:/a"), p("E:/a")]), None);
+        } else {
+            // posixpath: case counts.
+            assert_eq!(common_path(&[p("/m/a/b/c"), p("/m/a/b/d"), p("/m/a/b")]), Some(p("/m/a/b")));
+            assert_eq!(common_path(&[p("/m/a/b"), p("/m/A/b")]), Some(p("/m")));
+        }
     }
 }

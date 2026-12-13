@@ -16,7 +16,8 @@ can be used on the same `BACKPACK` drive.
 ## Build & run
 
 Requirements: Rust stable (rustup; edition 2024, tested with 1.99) and, on
-Windows, the MSVC build tools.
+Windows, the MSVC build tools. Linux (x86-64; Wayland or X11) builds with the
+same commands, no system libraries needed beyond a desktop session.
 
 ```bash
 cargo run --release -p backpack-app        # the app
@@ -27,12 +28,26 @@ cargo clippy --workspace --all-targets     # lints (kept at zero warnings)
 The app opens the library from the drive set in Settings (`DRIVE:\BACKPACK`),
 restores the last folder and project, and remembers the panel layout.
 
+**Linux.** The "drive" is a folder: Settings lists the mounted volumes
+(`/`, `/home`, `/mnt/*`, `/run/media/*`, `/media/*`, network shares) and has
+*Other folder…*; the library is `<that folder>/BACKPACK`, and Settings keeps the
+path in `drive_letter`. Delete moves items to the desktop's Trash
+(freedesktop.org), *Show in folder* asks the file manager over D-Bus
+(`org.freedesktop.FileManager1`) to select the file, and the UI fonts fall back
+to Noto Sans / DejaVu, with Noto Sans CJK or Nanum for Korean. Paths are
+case-sensitive and sidecars are written with LF line ends (Windows: CRLF), as
+Python does on each system; both read either. A library on a drive shared with
+Windows works from both, though the SQLite index is rebuilt when the path it
+was built under changes. The Python app remains Windows-only.
+
 ## Releases and updates
 
 Moseng's Backpack is released in the GitHub Releases of
 `ansanclay/Moseng-Backpack` as a setup and as a portable exe
-(`MosengBackpack-<version>-setup.exe`, `MosengBackpack-<version>-windows-x64.exe`,
-`SHA256SUMS.txt`):
+(`MosengBackpack-<version>-setup.exe`, `MosengBackpack-<version>-windows-x64.exe`),
+for Linux as a tarball and a bare binary
+(`MosengBackpack-<version>-linux-x64.tar.gz`, `MosengBackpack-<version>-linux-x64`),
+with `SHA256SUMS.txt`:
 
 * **Setup** (`installer/MosengBackpack.iss`, Inno Setup): installs
   `MosengBackpack.exe` into `C:\Program Files\Moseng Backpack\` (asks for
@@ -40,6 +55,11 @@ Moseng's Backpack is released in the GitHub Releases of
   shortcut, an optional desktop shortcut and an uninstaller (Settings → Apps).
 * **Portable**: put the exe in a folder of its own, e.g.
   `C:\Tools\MosengBackpack\`.
+* **Linux**: unpack the tarball and run `./install.sh` (no root): the app goes
+  to `~/.local/bin/moseng-backpack`, with an app-menu entry and its icon in
+  `~/.local/share` (`installer/linux/`); `./install.sh --uninstall` removes
+  them. It updates itself like the portable exe (from the bare binary, which
+  is made executable when it is swapped in).
 
 Settings, the layout (`app.ron`), sidecars and previews are stored elsewhere,
 so installing, updating or uninstalling never touches them.
@@ -83,7 +103,18 @@ so installing, updating or uninstalling never touches them.
 
 1. bump `version` in `crates/backpack-app/Cargo.toml` and commit;
 2. `git tag -a v<version> -m "Moseng's Backpack <version>"`, then push the
-   branch and the tag;
+   branch and the tag.
+
+That's all: the tag starts the *Release* workflow
+(`.github/workflows/release.yml`), which builds Windows (exe + setup, Inno
+Setup) and Linux (binary + tarball, on Ubuntu 22.04 so it runs on older
+distributions too) with `release.py`, writes one `SHA256SUMS.txt` for all of
+them and creates the GitHub release. It fails if the tag isn't
+`v<Cargo.toml version>`. Follow it on the repo's *Actions* tab. The Arch
+package for this machine is built locally (`installer/linux/arch/PKGBUILD`).
+
+By hand, without Actions:
+
 3. `python backpack-rs/tools/release.py --publish`. It builds into
    `target/dist-build` (a Backpack running from `target/release` doesn't block
    it), compiles the setup with Inno Setup 6 (`winget install
@@ -92,6 +123,12 @@ so installing, updating or uninstalling never touches them.
    It needs the GitHub CLI (`gh auth login`), refuses unless the tag exists
    locally and on origin and points at HEAD, and never pushes. Without
    `--publish` it only writes the files.
+4. on Linux, check out the same tag and run the same command: it builds the
+   Linux binary and tarball instead (no Inno Setup) and, the release existing,
+   adds them to it (`gh release upload --clobber`). `SHA256SUMS.txt` lists
+   every release file in `dist/v<version>/` and is uploaded again, so keep the
+   Windows files in that folder (a shared drive, or download them from the
+   release first) — otherwise the Windows lines drop out of it.
 
 Hassan is released from its own repo with its `tools/release.py`.
 
@@ -121,6 +158,8 @@ checksum verification and both swaps (the exe swap while that exe is running).
 | `tools/xcheck_downscale.py` | Runs "copy as half resolution" with both cores on twin folders and diffs the files created and their pixel sizes. |
 | `tools/release.py` | Builds a release: the portable exe, the setup (Inno Setup 6, `installer/MosengBackpack.iss`) and their `SHA256SUMS.txt` in `dist/v<version>/`; `--publish` uploads them with the GitHub CLI. See [Releases and updates](#releases-and-updates). |
 | `installer/MosengBackpack.iss` | The setup: Program Files, shortcuts, uninstaller; silent updates for installed copies. |
+| `installer/linux/` | The Linux tarball's `install.sh` (per-user install into `~/.local`) and `moseng-backpack.desktop`; `arch/PKGBUILD` builds the Arch / CachyOS package (`/usr/bin`, updated by rebuilding it). |
+| `../.github/workflows/release.yml` | On a `v*` tag: builds Windows and Linux with `release.py` and publishes one GitHub release. |
 | `tools/fake_github.py` | A local stand-in for GitHub's release routes, to try both updaters without publishing anything. |
 
 ## Architecture: an Explorer host with extensions
@@ -564,6 +603,13 @@ and the incremental refresh 1.7×.
     Python app still lists those separately (a real library's Quixel
     `3dplant` folder scans differently; the synthetic xcheck data has no
     such folder).
+27. **The index follows a library to another path** — opened under another
+    drive letter or mount point (a drive shared by Windows and Linux), the
+    SQLite index is rebuilt and its metadata mirror cleared (`index.rs`
+    `build_index`). Python's incremental pass found none of the recorded
+    folders and returned an empty library once.
+28. **Linux** — the Rust app runs on Linux (see [Build & run](#build--run));
+    the Python app is Windows-only.
 
 Kept for parity on purpose: the scanner's folder heuristics, including a quirk
 where a container is mistaken for a material when a child folder name happens
@@ -586,6 +632,12 @@ Moseng's Backpack을 Rust로 다시 만든 버전입니다. **Explorer가 호스
 `BACKPACK` 드라이브에서 함께 쓸 수 있습니다.
 
 * 실행: `cargo run --release -p backpack-app` · 테스트: `cargo test -p backpack-core`
+* **리눅스**: 같은 명령으로 빌드·실행됩니다(x86-64, Wayland/X11). 드라이브 문자 대신 폴더를 고릅니다:
+  설정에 마운트된 볼륨(`/`, `/home`, `/mnt/*`, `/run/media/*`, `/media/*`, 네트워크 공유)이 나오고
+  *Other folder…*로 아무 폴더나 지정할 수 있으며, 라이브러리는 `<그 폴더>/BACKPACK`입니다. 삭제는 데스크톱
+  휴지통으로, *폴더에서 보기*는 파일 관리자(D-Bus)로, 폰트는 Noto Sans·DejaVu(한글은 Noto Sans CJK·나눔)로
+  대체합니다. Windows와 같이 쓰는 드라이브의 라이브러리도 양쪽에서 열립니다(경로가 바뀌면 SQLite 인덱스만
+  다시 만듭니다). Python 앱은 Windows 전용입니다.
 * 익스텐션 추가: `src/ext/`에 `Extension` 트레이트를 구현하고 `extension::create()`·`KINDS`에 등록하면
   기본 레이아웃 탭·Window 메뉴·이벤트 수신이 자동으로 붙습니다. UI는 `widgets.rs`의 컴포넌트로 만듭니다.
 * 검증: Python 회귀 하네스 31개 전부 통과, 실제 라이브러리(파일 22,479개) 스캔 결과가 Python과
@@ -654,6 +706,9 @@ Moseng's Backpack을 Rust로 다시 만든 버전입니다. **Explorer가 호스
   설치하고(관리자 권한 필요, 다른 폴더 선택 가능) 시작 메뉴·바탕화면 바로가기와 제거 프로그램(설정 → 앱)을 만듭니다.
   포터블 exe는 전용 폴더(예: `C:\Tools\MosengBackpack\`)에 두고 실행하세요. 설치 파일은
   `tools/release.py`가 Inno Setup 6(`installer/MosengBackpack.iss`)으로 만듭니다.
+  리눅스는 `MosengBackpack-<버전>-linux-x64.tar.gz`를 풀고 `./install.sh`를 실행하면(root 불필요)
+  `~/.local/bin/moseng-backpack`과 앱 메뉴 항목·아이콘이 설치되고, `./install.sh --uninstall`로 지웁니다.
+  리눅스 설치본은 포터블 exe처럼 스스로 업데이트합니다(`MosengBackpack-<버전>-linux-x64` 바이너리로 교체).
 * **업데이트**: 시작 5초 뒤와 4시간마다 최신 릴리스를
   확인하고, 새 버전이 있으면 타이틀 바의 *Update* 버튼과 토스트로 알립니다. *Install and restart*를 눌러야만
   내려받으며, 설정한 저장소의 `releases/download/<tag>/`에서만 받고 `SHA256SUMS.txt`와 GitHub의 digest가
@@ -669,7 +724,13 @@ Moseng's Backpack을 Rust로 다시 만든 버전입니다. **Explorer가 호스
   띄웁니다. 후디니 안의 Hassan도 스스로 새 버전을 확인해 팝업으로 알리고, *Update with Moseng's Backpack*을
   누르면 이 업데이트 창이 열립니다.
 * **릴리스 만들기**: `crates/backpack-app/Cargo.toml`의 version을 올려 커밋 → `git tag -a v<버전>` 후 브랜치와
-  태그 push → `python backpack-rs/tools/release.py --publish`(GitHub CLI 필요, push는 하지 않음).
+  태그 push. 그러면 GitHub Actions의 *Release* 워크플로(`.github/workflows/release.yml`)가 Windows(exe·설치 파일)와
+  리눅스(바이너리·tar.gz, 오래된 배포판에서도 돌도록 Ubuntu 22.04에서 빌드)를 함께 빌드하고, `SHA256SUMS.txt` 하나로
+  묶어 GitHub 릴리스를 만듭니다(태그가 `v<Cargo.toml 버전>`이 아니면 실패). 진행 상황은 저장소의 *Actions* 탭에서
+  봅니다. 이 PC용 pacman 패키지는 `installer/linux/arch/PKGBUILD`로 직접 만듭니다.
+  Actions 없이 직접 하려면 `python backpack-rs/tools/release.py --publish`(GitHub CLI 필요, push는 하지 않음).
+  리눅스에서 같은 태그로 같은 명령을 실행하면 리눅스 파일을 만들어 기존 릴리스에 추가합니다
+  (`SHA256SUMS.txt`는 `dist/v<버전>/`에 있는 모든 릴리스 파일로 다시 만들므로 Windows 파일을 그 폴더에 두세요).
   GitHub 없이 시험하려면 `tools/fake_github.py`와 `BACKPACK_UPDATE_API` / `HASSAN_UPDATE_API`를
   씁니다(위 영문 섹션 참고).
 * Python과 의도적으로 다른 점과 아직 이식하지 않은 기능은 위 영문 섹션에 정리되어 있습니다.

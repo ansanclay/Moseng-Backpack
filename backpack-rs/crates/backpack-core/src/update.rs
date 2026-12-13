@@ -183,7 +183,13 @@ impl Release {
 /// The Backpack exe a release carries for this platform (`None`: no build
 /// for it).
 pub fn backpack_asset(v: &Version) -> Option<String> {
-    if cfg!(all(windows, target_arch = "x86_64")) { Some(format!("MosengBackpack-{v}-windows-x64.exe")) } else { None }
+    if cfg!(all(windows, target_arch = "x86_64")) {
+        Some(format!("MosengBackpack-{v}-windows-x64.exe"))
+    } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        Some(format!("MosengBackpack-{v}-linux-x64"))
+    } else {
+        None
+    }
 }
 
 /// The setup a release carries for an installed Backpack (`None`: no
@@ -405,6 +411,13 @@ pub fn is_installed(exe: &Path) -> bool {
     exe.parent().is_some_and(|d| d.join("unins000.exe").is_file())
 }
 
+/// True for a binary the system package manager installed (`/usr/bin`, the
+/// Arch package of `installer/linux/arch`): the package updates it, Backpack
+/// never replaces it.
+pub fn is_system_package(exe: &Path) -> bool {
+    cfg!(unix) && exe.starts_with("/usr/")
+}
+
 /// Where a new exe is downloaded to: beside the running one (one volume, so
 /// the swap is a rename).
 pub fn staged_exe(exe: &Path) -> PathBuf {
@@ -417,10 +430,17 @@ fn old_exe(exe: &Path) -> PathBuf {
 
 /// Put `new` in place of `exe`. The running exe is renamed aside to
 /// `<exe>.old` (deleted at the next start); if the new one can't be moved in,
-/// the old one goes back.
+/// the old one goes back. On Unix the new file gets the old one's
+/// permissions (a download is not executable).
 pub fn swap_exe(exe: &Path, new: &Path) -> io::Result<()> {
     if !new.is_file() {
         return Err(io::Error::new(io::ErrorKind::NotFound, format!("{} is missing", new.display())));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(exe).map(|m| m.permissions().mode()).unwrap_or(0o755) | 0o111;
+        fs::set_permissions(new, fs::Permissions::from_mode(mode))?;
     }
     let mut old = old_exe(exe);
     if old.exists() && fs::remove_file(&old).is_err() {
@@ -648,6 +668,10 @@ mod tests {
         let r = Release::from_json(&j).unwrap();
         assert_eq!(r.version, v("0.2.0"));
         assert_eq!(r.notes, "notes");
+        if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            assert_eq!(backpack_asset(&r.version).unwrap(), "MosengBackpack-0.2.0-linux-x64");
+            assert_eq!(setup_asset(&r.version), None);
+        }
         if cfg!(all(windows, target_arch = "x86_64")) {
             let name = backpack_asset(&r.version).unwrap();
             assert_eq!(r.asset(&name).unwrap().url, Source::new(API, BACKPACK_REPO).download_url("v0.2.0", &name));
@@ -854,6 +878,25 @@ mod tests {
         assert!(!old_exe(&exe).exists());
     }
 
+    /// Linux lets a running binary be renamed too; the new one is executable.
+    #[cfg(unix)]
+    #[test]
+    fn exe_swap_while_running_unix() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let exe = tmp.path().join("MosengBackpack");
+        fs::copy("/bin/sleep", &exe).unwrap();
+        let mut child = std::process::Command::new(&exe).arg("1").spawn().unwrap();
+        let new = staged_exe(&exe);
+        fs::write(&new, b"new").unwrap();
+        swap_exe(&exe, &new).unwrap();
+        assert_eq!(fs::read(&exe).unwrap(), b"new");
+        assert_ne!(fs::metadata(&exe).unwrap().permissions().mode() & 0o111, 0, "executable");
+        child.wait().unwrap();
+        clean_after_update(&exe);
+        assert!(!old_exe(&exe).exists());
+    }
+
     #[test]
     fn dev_builds_are_recognised() {
         let tmp = tempfile::tempdir().unwrap();
@@ -863,6 +906,12 @@ mod tests {
         assert!(is_dev_build(&target.join("release").join("backpack-app.exe")));
         assert!(is_dev_build(&target.join("release").join("deps").join("t.exe")));
         assert!(!is_dev_build(&tmp.path().join("Moseng Backpack").join("backpack.exe")));
+    }
+
+    #[test]
+    fn system_packages_are_recognised() {
+        assert_eq!(is_system_package(Path::new("/usr/bin/moseng-backpack")), cfg!(unix));
+        assert!(!is_system_package(Path::new("/home/me/.local/bin/moseng-backpack")));
     }
 
     #[test]

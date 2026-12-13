@@ -349,8 +349,10 @@ mod tests {
         assert_eq!(m["renderer"].as_str(), Some("karma"));
         let m = with_context(material_payload("Rock", &IndexMap::new(), ""), Context::Obj, Renderer::Karma);
         assert!(m.get("context").is_none() && m.get("renderer").is_none());
-        let m = with_library(material_payload("Rock", &IndexMap::new(), ""), Some(Path::new(r"M:\BACKPACK")));
-        assert_eq!(m["library"].as_str(), Some("M:/BACKPACK"));
+        let (lib, want) =
+            if cfg!(windows) { (r"M:\BACKPACK", "M:/BACKPACK") } else { ("/mnt/M/BACKPACK", "/mnt/M/BACKPACK") };
+        let m = with_library(material_payload("Rock", &IndexMap::new(), ""), Some(Path::new(lib)));
+        assert_eq!(m["library"].as_str(), Some(want));
         assert!(with_library(m.clone(), None)["library"] == m["library"]);
         assert_eq!(save_scene_payload("D:/a.hip")["action"], "save_scene");
     }

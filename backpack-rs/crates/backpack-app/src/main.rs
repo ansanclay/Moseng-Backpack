@@ -48,6 +48,8 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Moseng's Backpack")
+            // Linux: matches moseng-backpack.desktop (taskbar icon, grouping).
+            .with_app_id("moseng-backpack")
             .with_inner_size(size)
             .with_min_inner_size([720.0, 420.0])
             // Custom title bar, as the Python app's frameless window.

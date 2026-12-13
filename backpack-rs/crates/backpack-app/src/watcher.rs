@@ -109,11 +109,20 @@ mod tests {
 
     #[test]
     fn bookkeeping_and_hidden_entries_are_ignored() {
-        let watched = vec![PathBuf::from(r"D:\BACKPACK")];
-        let ignored = vec![PathBuf::from(r"D:\BACKPACK\cache")];
-        let ok = |p: &str| relevant(Path::new(p), &watched, &ignored);
+        // `D:\x` as is on Windows, `/D/x` elsewhere.
+        let p = |s: &str| {
+            if cfg!(windows) {
+                PathBuf::from(s)
+            } else {
+                PathBuf::from(format!("/{}", s.replacen(':', "", 1).replace('\\', "/")))
+            }
+        };
+        let watched = vec![p(r"D:\BACKPACK")];
+        let ignored = vec![p(r"D:\BACKPACK\cache")];
+        let ok = |s: &str| relevant(&p(s), &watched, &ignored);
         assert!(ok(r"D:\BACKPACK\ASSETS\Materials\Rock\rock_albedo.png"));
-        assert!(ok(r"d:\backpack\assets\new folder"));
+        // Windows paths ignore case; Linux ones don't.
+        assert_eq!(ok(r"d:\backpack\assets\new folder"), cfg!(windows));
         assert!(!ok(r"D:\BACKPACK\cache\JSON\Materials\Rock\Rock.json"));
         assert!(!ok(r"D:\BACKPACK\cache\PREVIEWS\Materials\a.jpeg"));
         assert!(!ok(r"D:\BACKPACK\.backpack_tags.json"));

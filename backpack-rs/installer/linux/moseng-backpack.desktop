@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Moseng's Backpack
+Comment=Browse the BACKPACK asset library and projects
+Exec=moseng-backpack %F
+Icon=moseng-backpack
+Terminal=false
+Categories=Graphics;3DGraphics;
+StartupWMClass=moseng-backpack

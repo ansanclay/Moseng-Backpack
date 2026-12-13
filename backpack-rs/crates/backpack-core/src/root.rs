@@ -191,20 +191,28 @@ mod tests {
 
     #[test]
     fn library_and_project_items_find_their_cache() {
-        let lib = Path::new(r"M:\BACKPACK");
-        let proj = Path::new(r"J:\PROJECTS\Rubix");
-        let (base, root) = store_for(Path::new(r"M:\BACKPACK\ASSETS\Images\a.png"), Some(lib), Some(proj)).unwrap();
-        assert_eq!((base.as_path(), root.as_path()), (Path::new(r"M:\BACKPACK\ASSETS"), lib));
-        let (base, root) = store_for(Path::new(r"J:\PROJECTS\Rubix\render\a.exr"), Some(lib), Some(proj)).unwrap();
+        // `M:\x` as is on Windows, `/M/x` elsewhere.
+        let p = |s: &str| {
+            if cfg!(windows) {
+                PathBuf::from(s)
+            } else {
+                PathBuf::from(format!("/{}", s.replacen(':', "", 1).replace('\\', "/")))
+            }
+        };
+        let (lib, proj) = (p(r"M:\BACKPACK"), p(r"J:\PROJECTS\Rubix"));
+        let (lib, proj) = (lib.as_path(), proj.as_path());
+        let (base, root) = store_for(&p(r"M:\BACKPACK\ASSETS\Images\a.png"), Some(lib), Some(proj)).unwrap();
+        assert_eq!((base, root.as_path()), (p(r"M:\BACKPACK\ASSETS"), lib));
+        let (base, root) = store_for(&p(r"J:\PROJECTS\Rubix\render\a.exr"), Some(lib), Some(proj)).unwrap();
         assert_eq!((base.as_path(), root.as_path()), (proj, proj));
         // Nothing for the cache itself, or for files elsewhere.
-        assert!(store_for(Path::new(r"J:\PROJECTS\Rubix\cache\JSON\a.json"), Some(lib), Some(proj)).is_none());
-        assert!(store_for(Path::new(r"D:\elsewhere\a.png"), Some(lib), Some(proj)).is_none());
-        assert!(store_for(Path::new(r"J:\PROJECTS\Rubix\a.png"), Some(lib), None).is_none());
+        assert!(store_for(&p(r"J:\PROJECTS\Rubix\cache\JSON\a.json"), Some(lib), Some(proj)).is_none());
+        assert!(store_for(&p(r"D:\elsewhere\a.png"), Some(lib), Some(proj)).is_none());
+        assert!(store_for(&p(r"J:\PROJECTS\Rubix\a.png"), Some(lib), None).is_none());
 
-        assert!(is_app_data(Path::new(r"J:\PROJECTS\Rubix\cache\PREVIEWS\render\a.jpeg")));
-        assert!(is_app_data(Path::new(r"M:\BACKPACK\cache\.backpack_tags.json")));
-        assert!(!is_app_data(Path::new(r"J:\PROJECTS\Ta-Teng\cache\flip.0001.bgeo.sc")));
+        assert!(is_app_data(&p(r"J:\PROJECTS\Rubix\cache\PREVIEWS\render\a.jpeg")));
+        assert!(is_app_data(&p(r"M:\BACKPACK\cache\.backpack_tags.json")));
+        assert!(!is_app_data(&p(r"J:\PROJECTS\Ta-Teng\cache\flip.0001.bgeo.sc")));
     }
 
     #[test]

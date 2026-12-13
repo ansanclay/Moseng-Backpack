@@ -304,16 +304,24 @@ type Faces = (&'static [&'static str], &'static [&'static str]);
 fn font_files(family: &str) -> Faces {
     match family {
         // The default: the design's own stack.
+        // (Linux has no Segoe UI: Noto Sans, then DejaVu Sans.)
         "Segoe UI" => (
-            &["Inter-Regular.ttf", "InterVariable.ttf", "SegUIVar.ttf", "segoeui.ttf"],
-            &["Inter-Medium.ttf", "seguisb.ttf"],
+            &[
+                "Inter-Regular.ttf",
+                "InterVariable.ttf",
+                "SegUIVar.ttf",
+                "segoeui.ttf",
+                "NotoSans-Regular.ttf",
+                "DejaVuSans.ttf",
+            ],
+            &["Inter-Medium.ttf", "seguisb.ttf", "NotoSans-Medium.ttf"],
         ),
         "Inter" => (&["Inter-Regular.ttf", "Inter.ttf", "InterVariable.ttf"], &["Inter-Medium.ttf"]),
         "Noto Sans" => (&["NotoSans-Regular.ttf", "NotoSans.ttf"], &["NotoSans-Medium.ttf"]),
-        "Consolas" => (&["consola.ttf"], &["consola.ttf"]),
+        "Consolas" => (&["consola.ttf", "DejaVuSansMono.ttf"], &["consola.ttf", "DejaVuSansMono.ttf"]),
         "Roboto" => (&["Roboto-Regular.ttf", "Roboto.ttf"], &["Roboto-Medium.ttf"]),
-        "Arial" => (&["arial.ttf"], &["arial.ttf"]),
-        _ => (&["segoeui.ttf"], &["seguisb.ttf"]),
+        "Arial" => (&["arial.ttf", "LiberationSans-Regular.ttf"], &["arial.ttf", "LiberationSans-Regular.ttf"]),
+        _ => (&["segoeui.ttf", "NotoSans-Regular.ttf"], &["seguisb.ttf", "NotoSans-Medium.ttf"]),
     }
 }
 
@@ -326,7 +334,39 @@ fn system_font(file: &str) -> Option<Vec<u8>> {
     if let Ok(local) = std::env::var("LOCALAPPDATA") {
         dirs.push(PathBuf::from(local).join(r"Microsoft\Windows\Fonts"));
     }
-    dirs.into_iter().find_map(|d| std::fs::read(d.join(file)).ok())
+    dirs.into_iter().find_map(|d| std::fs::read(d.join(file)).ok()).or_else(|| {
+        #[cfg(unix)]
+        return unix_fonts().get(file).and_then(|p| std::fs::read(p).ok());
+        #[cfg(not(unix))]
+        None
+    })
+}
+
+/// Font files by name in the fontconfig folders (`/usr/share/fonts/**`, the
+/// user's `~/.local/share/fonts/**`), listed once.
+#[cfg(unix)]
+fn unix_fonts() -> &'static std::collections::HashMap<String, PathBuf> {
+    static FONTS: std::sync::OnceLock<std::collections::HashMap<String, PathBuf>> = std::sync::OnceLock::new();
+    FONTS.get_or_init(|| {
+        let mut dirs = vec![PathBuf::from("/usr/share/fonts"), PathBuf::from("/usr/local/share/fonts")];
+        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
+            dirs.push(home.join(".local/share/fonts"));
+            dirs.push(home.join(".fonts"));
+        }
+        let mut found = std::collections::HashMap::new();
+        while let Some(dir) = dirs.pop() {
+            let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+            for e in entries.flatten() {
+                let path = e.path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                    found.entry(name.to_string()).or_insert(path);
+                }
+            }
+        }
+        found
+    })
 }
 
 fn first_font(files: &[&str]) -> Option<Vec<u8>> {
@@ -343,8 +383,11 @@ pub fn install_fonts(ctx: &egui::Context, family: &str, size: i64) {
     let mut fonts = FontDefinitions::default();
     let (regular, medium_files) = font_files(family);
     let mut fallback = Vec::new();
-    for (name, file) in [("malgun", "malgun.ttf"), ("symbols", "seguisym.ttf")] {
-        if let Some(bytes) = system_font(file) {
+    // Linux: Noto Sans CJK / Nanum for Korean, Noto Symbols / DejaVu for symbols.
+    let korean: &[&str] = &["malgun.ttf", "NotoSansCJK-Regular.ttc", "NotoSansKR-Regular.otf", "NanumGothic.ttf"];
+    let symbols: &[&str] = &["seguisym.ttf", "NotoSansSymbols2-Regular.ttf", "DejaVuSans.ttf"];
+    for (name, files) in [("malgun", korean), ("symbols", symbols)] {
+        if let Some(bytes) = first_font(files) {
             fonts.font_data.insert(name.into(), Arc::new(FontData::from_owned(bytes)));
             fallback.push(name.to_string());
         }
@@ -360,8 +403,14 @@ pub fn install_fonts(ctx: &egui::Context, family: &str, size: i64) {
     };
     let ui = add("ui", first_font(regular).or_else(|| system_font("segoeui.ttf")));
     let ui_medium = add("ui-medium", first_font(medium_files));
-    let ui_mono = add("ui-mono", first_font(&["CascadiaMono.ttf", "JetBrainsMono-Regular.ttf", "consola.ttf"]));
-    let ui_serif = add("ui-serif", first_font(&["georgia.ttf", "constan.ttf", "times.ttf"]));
+    let ui_mono = add(
+        "ui-mono",
+        first_font(&["CascadiaMono.ttf", "JetBrainsMono-Regular.ttf", "consola.ttf", "DejaVuSansMono.ttf"]),
+    );
+    let ui_serif = add(
+        "ui-serif",
+        first_font(&["georgia.ttf", "constan.ttf", "times.ttf", "NotoSerif-Regular.ttf", "DejaVuSerif.ttf"]),
+    );
 
     let defaults = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
     let defaults_mono = fonts.families.get(&FontFamily::Monospace).cloned().unwrap_or_default();

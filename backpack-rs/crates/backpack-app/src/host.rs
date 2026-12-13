@@ -517,8 +517,9 @@ impl Host {
         }
     }
 
-    /// Step 1: empty every Explorer and open `DRIVE:\BACKPACK` (created if
-    /// missing); `false` when there is no usable drive.
+    /// Step 1: empty every Explorer and open `DRIVE:\BACKPACK` (Linux:
+    /// `<mount>/BACKPACK`), created if missing; `false` when there is no
+    /// usable drive.
     pub fn begin_library(&mut self) -> bool {
         for pane in self.panes.values_mut() {
             pane.location = None;
@@ -527,14 +528,14 @@ impl Host {
             pane.selected.clear();
         }
         self.sources.clear();
-        let letter = self.settings.drive_letter.trim().trim_end_matches(':').to_string();
+        let letter = crate::platform::normalize_drive(&self.settings.drive_letter);
         if letter.is_empty() {
             self.set_root(None);
             self.status = "Choose the library drive in Settings.".into();
             self.emit(Event::LibraryLoaded);
             return false;
         }
-        let root_path = PathBuf::from(format!("{letter}:\\BACKPACK"));
+        let root_path = crate::platform::library_root(&letter);
         if let Err(e) = fs::create_dir_all(&root_path) {
             self.set_root(None);
             self.status = format!("Cannot open {}: {e}", root_path.display());
@@ -1668,7 +1669,12 @@ mod tests {
         for p in ["J:/P/a", "J:/P/b", "j:/p/A", "J:/P/c"] {
             h.remember_project(Path::new(p));
         }
-        assert_eq!(h.recent_projects, ["J:/P/c", "j:/p/A", "J:/P/b"].map(PathBuf::from));
+        // One folder whatever its case on Windows; two on Linux.
+        if cfg!(windows) {
+            assert_eq!(h.recent_projects, ["J:/P/c", "j:/p/A", "J:/P/b"].map(PathBuf::from));
+        } else {
+            assert_eq!(h.recent_projects, ["J:/P/c", "j:/p/A", "J:/P/b", "J:/P/a"].map(PathBuf::from));
+        }
         for i in 0..20 {
             h.remember_project(&PathBuf::from(format!("J:/P/{i}")));
         }

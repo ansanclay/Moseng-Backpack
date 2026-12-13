@@ -108,7 +108,7 @@ impl SettingsWindow {
         let bot = BotConfig::load(&deadline::bot_config_path());
         Self {
             page: Page::General,
-            drive: s.drive_letter.trim().trim_end_matches(':').to_string(),
+            drive: platform::normalize_drive(&s.drive_letter),
             drives: platform::available_drives(),
             quixel: s.quixel_enabled,
             keep_panels: s.keep_panels,
@@ -244,7 +244,7 @@ impl SettingsWindow {
         group(ui, pal, "Storage drive", |ui| {
             let current =
                 self.drives.iter().find(|d| d.letter == self.drive).map(DriveInfo::display_name).unwrap_or_else(|| {
-                    if self.drive.is_empty() { "Choose a drive…".into() } else { format!("{}:", self.drive) }
+                    if self.drive.is_empty() { "Choose a drive…".into() } else { platform::drive_text(&self.drive) }
                 });
             egui::ComboBox::from_id_salt("settings-drive").selected_text(current).width(ui.available_width()).show_ui(
                 ui,
@@ -254,8 +254,23 @@ impl SettingsWindow {
                     }
                 },
             );
+            // Linux: any folder can be the "drive" (a mount point, a share, ~/Assets…).
+            #[cfg(not(windows))]
+            if button(ui, pal, Kind::Outline, Some(Icon::Folder), "Other folder…").clicked()
+                && let Some(dir) = rfd::FileDialog::new().pick_folder()
+            {
+                self.drive = dir.to_string_lossy().into_owned();
+            }
             ui.add_space(2.0);
-            ui.label(RichText::new("The library lives in DRIVE:\\BACKPACK.").size(11.5).color(pal.muted));
+            let hint = if cfg!(windows) {
+                "The library lives in DRIVE:\\BACKPACK.".to_string()
+            } else {
+                format!(
+                    "The library lives in {}.",
+                    platform::library_root(if self.drive.is_empty() { "DRIVE" } else { &self.drive }).display()
+                )
+            };
+            ui.label(RichText::new(hint).size(11.5).color(pal.muted));
         });
         group(ui, pal, "Integrations", |ui| {
             check_row(ui, pal, "quixel", "Enable Quixel / Megascans folder", &mut self.quixel)

@@ -1,6 +1,9 @@
 """Build a Moseng's Backpack release: the portable exe, the setup that installs
 it into Program Files, and their SHA256SUMS.txt, named as the app's updater
-expects them (backpack-core/src/update.rs).
+expects them (backpack-core/src/update.rs). Run on Linux it builds the Linux
+files instead: the bare binary the updater swaps in
+(MosengBackpack-<version>-linux-x64) and a tarball with it, the icon, the
+.desktop file and install.sh (MosengBackpack-<version>-linux-x64.tar.gz).
 
     python backpack-rs/tools/release.py               # → backpack-rs/dist/v<version>/
     python backpack-rs/tools/release.py --publish     # … then gh release create
@@ -17,15 +20,24 @@ doesn't block it. The setup is compiled by Inno Setup 6 from
 installer/MosengBackpack.iss (`winget install JRSoftware.InnoSetup`; ISCC is
 looked for in its usual folders, or set INNO_ISCC). --publish refuses unless
 the tag exists locally and on origin and points at HEAD; it never pushes.
+
+Windows and Linux are built on their own machines into the same tag:
+whichever publishes first creates the release, the other adds its files.
+SHA256SUMS.txt lists every release file present in dist/v<version>/ and is
+replaced on each publish, so build the second platform with the first one's
+files in that folder (or download them from the release into it first).
 """
 
 import argparse
 import hashlib
 import os
 import re
+import io
 import shutil
 import subprocess
 import sys
+import tarfile
+import time
 from pathlib import Path
 
 RS = Path(__file__).resolve().parents[1]
@@ -50,10 +62,39 @@ def sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+def release_files(folder: Path, version: str) -> list:
+    """Every platform's release files already in `folder`."""
+    names = ["MosengBackpack-%s-windows-x64.exe", "MosengBackpack-%s-setup.exe",
+             "MosengBackpack-%s-linux-x64", "MosengBackpack-%s-linux-x64.tar.gz"]
+    return [folder / (n % version) for n in names if (folder / (n % version)).is_file()]
+
+
 def write_sums(folder: Path, files) -> Path:
     sums = folder / "SHA256SUMS.txt"
     sums.write_text("".join("%s  %s\n" % (sha256(f), f.name) for f in files), encoding="ascii", newline="\n")
     return sums
+
+
+def build_tarball(version: str, binary: Path, out: Path) -> Path:
+    """moseng-backpack + icon + .desktop + install.sh in one folder."""
+    top = "MosengBackpack-%s-linux-x64" % version
+    tar_path = out / (top + ".tar.gz")
+    linux = RS / "installer" / "linux"
+
+    def add(tar, name: str, data: bytes, mode: int) -> None:
+        info = tarfile.TarInfo("%s/%s" % (top, name))
+        info.size, info.mode, info.mtime = len(data), mode, int(time.time())
+        tar.addfile(info, io.BytesIO(data))
+
+    def text(path: Path) -> bytes:
+        return path.read_bytes().replace(b"\r\n", b"\n")  # a Windows checkout has CRLF
+
+    with tarfile.open(tar_path, "w:gz") as tar:
+        add(tar, "moseng-backpack", binary.read_bytes(), 0o755)
+        add(tar, "moseng-backpack.png", (RS / "crates" / "backpack-app" / "assets" / "icon.png").read_bytes(), 0o644)
+        add(tar, "moseng-backpack.desktop", text(linux / "moseng-backpack.desktop"), 0o644)
+        add(tar, "install.sh", text(linux / "install.sh"), 0o755)
+    return tar_path
 
 
 def iscc() -> Path:
@@ -107,21 +148,32 @@ def main() -> None:
     if not args.skip_build:
         subprocess.run(["cargo", "build", "--release", "-p", "backpack-app", "--target-dir", str(target)],
                        cwd=RS, check=True)
-    built = target / "release" / "backpack-app.exe"
+    linux = sys.platform.startswith("linux")
+    built = target / "release" / ("backpack-app" if linux else "backpack-app.exe")
     if not built.is_file():
         sys.exit("%s is missing" % built)
     out = RS / "dist" / tag
     out.mkdir(parents=True, exist_ok=True)
-    exe = out / ("MosengBackpack-%s-windows-x64.exe" % version)
-    shutil.copy2(built, exe)
-    setup = build_setup(version, exe, out)
-    sums = write_sums(out, [exe, setup])
-    print("%s\n%s\n%s" % (exe, setup, sums.read_text(encoding="ascii")))
+    if linux:
+        binary = out / ("MosengBackpack-%s-linux-x64" % version)
+        shutil.copy2(built, binary)
+        binary.chmod(0o755)
+        files = [binary, build_tarball(version, binary, out)]
+    else:
+        exe = out / ("MosengBackpack-%s-windows-x64.exe" % version)
+        shutil.copy2(built, exe)
+        files = [exe, build_setup(version, exe, out)]
+    sums = write_sums(out, release_files(out, version))
+    print("%s\n%s" % ("\n".join(map(str, files)), sums.read_text(encoding="ascii")))
 
     if args.publish:
-        cmd = ["gh", "release", "create", tag, str(exe), str(setup), str(sums), "--repo", REPO, "--verify-tag",
-               "--title", "Moseng's Backpack %s" % version]
-        cmd += ["--notes-file", str(args.notes)] if args.notes else ["--generate-notes"]
+        exists = subprocess.run(["gh", "release", "view", tag, "--repo", REPO], capture_output=True).returncode == 0
+        if exists:  # the other platform published first: add this one's files
+            cmd = ["gh", "release", "upload", tag, *map(str, files), str(sums), "--repo", REPO, "--clobber"]
+        else:
+            cmd = ["gh", "release", "create", tag, *map(str, files), str(sums), "--repo", REPO, "--verify-tag",
+                   "--title", "Moseng's Backpack %s" % version]
+            cmd += ["--notes-file", str(args.notes)] if args.notes else ["--generate-notes"]
         subprocess.run(cmd, check=True)
 
 

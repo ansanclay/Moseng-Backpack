@@ -379,12 +379,25 @@ fn incremental_refresh(con: &Connection, assets_root: &Path) -> rusqlite::Result
 // ── Public API ──────────────────────────────────────────────────────────────
 
 /// Create (first run / `force`) or incrementally refresh the index.
+///
+/// The index records absolute paths, so a library opened under another path
+/// (another drive letter, or a drive shared between Windows and Linux) is
+/// rebuilt: the incremental pass would find none of its folders. Its metadata
+/// mirror goes too, the rebuild having read the sidecars.
 pub fn build_index(backpack_root: &Path, force: bool) -> IndexResult<()> {
     let assets_root = assets_root(backpack_root);
     let mut con = connect(backpack_root)?;
     let tx = con.transaction()?;
     let have_rows = tx.query_row("SELECT EXISTS(SELECT 1 FROM folders)", [], |r| r.get::<_, bool>(0))?;
-    if force || !have_rows {
+    let moved = have_rows
+        && !tx.query_row("SELECT EXISTS(SELECT 1 FROM folders WHERE path = ?1)", [norm_str(&assets_root)], |r| {
+            r.get::<_, bool>(0)
+        })?;
+    if moved {
+        log::info!("index was built under another path: rebuilding it for {}", assets_root.display());
+        tx.execute("DELETE FROM metadata", [])?;
+    }
+    if force || !have_rows || moved {
         full_rebuild(&tx, &assets_root)?;
     } else {
         incremental_refresh(&tx, &assets_root)?;
@@ -487,4 +500,30 @@ pub fn scan_backpack_indexed(scan_root: &Path) -> IndexResult<ScanResult> {
         log::error!("index build failed for {} (scan results still returned): {e}", backpack_root.display());
     }
     Ok((materials, loose))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_library_opened_under_another_path_is_rebuilt() {
+        let tmp = tempfile::tempdir().unwrap();
+        let first = tmp.path().join("D").join("BACKPACK");
+        let rock = first.join("ASSETS").join("Materials").join("Substance").join("Rock");
+        fs::create_dir_all(&rock).unwrap();
+        for map in ["albedo", "normal"] {
+            image::RgbImage::new(4, 4).save(rock.join(format!("Rock_{map}.png"))).unwrap();
+        }
+        build_index(&first, false).unwrap();
+        assert_eq!(load_from_index(&first).unwrap().0.len(), 1);
+        // The same drive, mounted elsewhere (`D:` on Windows, `/mnt/D` on Linux).
+        let second = tmp.path().join("mnt").join("D").join("BACKPACK");
+        fs::create_dir_all(second.parent().unwrap()).unwrap();
+        fs::rename(&first, &second).unwrap();
+        build_index(&second, false).unwrap();
+        let (materials, _) = load_from_index(&second).unwrap();
+        assert_eq!(materials.len(), 1);
+        assert!(materials[0].path.starts_with(&second));
+    }
 }
