@@ -63,7 +63,7 @@ _QUIXEL_SUBDIRS = [
     ("surface",       "Materials",      "materials"),
     ("3d",            "Models",         "model_folder"),
     ("3dplant",       "Foliages",       "model_folder"),
-    ("atlas",         "Decals",         "texture"),
+    ("atlas",         "Decals",         "materials"),
     ("brush",         "Brushes",        "texture"),
     ("smartmaterial", "Smart Materials","materials"),
     # "UAssets" → hidden

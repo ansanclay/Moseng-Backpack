@@ -141,7 +141,7 @@ const QUIXEL_SUBDIRS: &[(&str, &str, ScanMode)] = &[
     ("surface", "Materials", ScanMode::Materials),
     ("3d", "Models", ScanMode::ModelFolder),
     ("3dplant", "Foliages", ScanMode::ModelFolder),
-    ("atlas", "Decals", ScanMode::Texture),
+    ("atlas", "Decals", ScanMode::Materials),
     ("brush", "Brushes", ScanMode::Texture),
     ("smartmaterial", "Smart Materials", ScanMode::Materials),
 ];

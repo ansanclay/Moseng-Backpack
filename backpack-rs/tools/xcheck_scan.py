@@ -125,7 +125,12 @@ def build_library(root: Path) -> None:
     Q3 = A / "Quixel" / "Downloaded" / "3d" / "rock_3d"
     _raw(Q3 / "rock_LOD0.fbx")
     _img(Q3 / "rock_4K_Albedo.jpg")
-    _img(A / "Quixel" / "Downloaded" / "atlas" / "leaf_atlas_Opacity.png")
+    Qa = A / "Quixel" / "Downloaded" / "atlas" / "atlas_Decals_tf2hejrr"   # a decal: one folder, many maps
+    for m in ("Albedo", "Opacity", "Normal", "Roughness"):
+        _img(Qa / ("tf2hejrr_4K_%s.jpg" % m))
+    _img(Qa / "tf2hejrr_Preview.png")
+    _img(Qa / "Thumbs" / "1k" / "tf2hejrr_1K_Albedo.jpg")
+    _img(Qa / "previews" / "tf2hejrr_Popup_3840_sp.jpg")
 
     _img(A / "Textures" / "legacy_tex.png")              # legacy flat sections
     _raw(A / "Gobo" / "legacy.ies")
