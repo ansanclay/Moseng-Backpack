@@ -5,6 +5,10 @@
 //! The scanner makes such a folder one asset (`scanner::is_variation_dir`);
 //! its meshes are the asset's maps, so `variations()` needs no disk access.
 //! `textures()` lists a texture set (called when sending, not when drawing).
+//!
+//! Quixel 3D assets (rocks, props: `<id>_LOD<k>.fbx` with their maps beside
+//! them, or any model folder with meshes of its own) are read by Moseng's
+//! Hassan itself; `asset_lods()` only tells the Drop panel which LODs there are.
 
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -18,6 +22,8 @@ use crate::scanner::{self, ScannedMaterial};
 static VAR_NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^var(\d+)$").unwrap());
 /// `<prefix>_LOD<k>.<ext>`
 static LOD_FILE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(.*_LOD)(\d+)(\.[^.]+)$").unwrap());
+/// `<prefix>_LOD<k>` / `<prefix>lod<k>` stems (Hassan's `asset_folder.LOD_STEM`).
+static LOD_STEM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(.*?)(_?lod)(\d+)$").unwrap());
 static RES_TOKEN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)(?:^|_)(\d+)K(?:_|$)").unwrap());
 
 /// Mesh formats in order of preference (Houdini's File SOP reads all).
@@ -77,6 +83,39 @@ pub fn variations(mat: &ScannedMaterial) -> Vec<Variation> {
 /// Highest LOD any variation has.
 pub fn max_lod(vars: &[Variation]) -> Option<u32> {
     vars.iter().filter_map(|v| v.lods.last().copied()).max()
+}
+
+/// The mesh LODs of a 3D asset folder, as Moseng's Hassan reads them
+/// (`asset_folder.meshes`): the file name and format with the most LODs (ties:
+/// .fbx, .abc, .obj); a mesh without a LOD number is LOD 0. Empty without a
+/// mesh directly in the folder (a plant's are in `Var<N>/`). No disk access.
+pub fn asset_lods(mat: &ScannedMaterial) -> Vec<u32> {
+    let mut by: IndexMap<(String, usize), Vec<u32>> = IndexMap::new();
+    let mut loose = false;
+    for a in mat.maps.iter().filter(|a| a.asset_type == "model" && a.path.parent() == Some(mat.path.as_path())) {
+        let ext = pyfs::ext_lower(&a.path);
+        let Some(rank) = MESH_EXTS.iter().position(|e| *e == ext) else { continue };
+        match LOD_STEM.captures(pyfs::stem_of(&a.filename)) {
+            Some(c) => {
+                if let Ok(lod) = c[3].parse::<u32>() {
+                    by.entry((format!("{}{}", &c[1], &c[2]), rank)).or_default().push(lod);
+                }
+            }
+            None => loose = true,
+        }
+    }
+    for lods in by.values_mut() {
+        lods.sort_unstable();
+        lods.dedup();
+    }
+    let best = by.into_iter().min_by(|((pa, ra), la), ((pb, rb), lb)| {
+        lb.len().cmp(&la.len()).then(ra.cmp(rb)).then(pa.to_lowercase().cmp(&pb.to_lowercase()))
+    });
+    match best {
+        Some((_, lods)) => lods,
+        None if loose => vec![0],
+        None => Vec::new(),
+    }
 }
 
 /// "Broom Creeper xfqicgrqx": the name and id from the Quixel JSON in the
@@ -178,6 +217,36 @@ mod tests {
         assert_eq!(v[1].lods, [0, 1]);
         assert_eq!(v[1].path(1), Path::new("P/Var2").join("Var2_LOD1.fbx"));
         assert_eq!(max_lod(&v), Some(1));
+    }
+
+    #[test]
+    fn asset_lods_from_mesh_files() {
+        let mat = |files: &[&str]| {
+            let mut m = ScannedMaterial {
+                path: "R".into(),
+                name: "R".into(),
+                rel_path: String::new(),
+                source: "quixel".into(),
+                preview_path: None,
+                maps: Vec::new(),
+                meta: Default::default(),
+                has_json: false,
+                preview_cache: None,
+                is_complete: true,
+                missing_maps: Vec::new(),
+            };
+            m.maps.extend(files.iter().map(|f| asset(f)));
+            m
+        };
+        // The Quixel layout: one LOD per file, maps beside them.
+        let rock = mat(&["R/wd3efe3_LOD0.fbx", "R/wd3efe3_LOD2.fbx", "R/wd3efe3_LOD1.fbx", "R/wd3efe3_LOD1.FBX"]);
+        assert_eq!(asset_lods(&rock), [0, 1, 2]);
+        // The format with the most LODs wins; a loose mesh is LOD 0.
+        assert_eq!(asset_lods(&mat(&["R/x_LOD0.obj", "R/x_LOD1.obj", "R/x_LOD0.abc"])), [0, 1]);
+        assert_eq!(asset_lods(&mat(&["R/statue.obj"])), [0]);
+        assert_eq!(asset_lods(&mat(&["R/statuelod3.fbx"])), [3]);
+        // A plant's meshes are in Var<N>/, other formats are not meshes Hassan reads.
+        assert!(asset_lods(&mat(&["R/Var1/Var1_LOD0.fbx", "R/scene.blend"])).is_empty());
     }
 
     #[test]

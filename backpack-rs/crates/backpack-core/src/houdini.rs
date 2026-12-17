@@ -296,6 +296,26 @@ pub fn plant_payload(mat: &ScannedMaterial, lod: u32, renderer: Renderer) -> Opt
     }))
 }
 
+/// `import_asset`: 3D asset folders (see `plant::asset_lods`) as one Hassan
+/// Asset LOP in Solaris, each a variation at `lod`, with a Point Instancer —
+/// or added to the Hassan Asset selected in Houdini. Reads the Quixel JSON
+/// for the name, so only when sending.
+pub fn asset_payload(mats: &[&ScannedMaterial], lod: u32, renderer: Renderer) -> Value {
+    let name = match mats {
+        [one] => plant::quixel_name(&one.path).unwrap_or_else(|| one.name.clone()),
+        _ => "assets".into(),
+    };
+    let folders: Vec<String> = mats.iter().map(|m| houdini_path(&m.path)).collect();
+    json!({
+        "version": 2,
+        "action": "import_asset",
+        "name": name,
+        "folders": folders,
+        "lod": lod,
+        "renderer": renderer.as_str(),
+    })
+}
+
 /// Payload for a single texture.
 pub fn image_from_scan(asset: &ScannedAsset) -> Value {
     let st = if asset.sub_type.is_empty() { "albedo" } else { &asset.sub_type };
@@ -378,6 +398,42 @@ mod tests {
         assert_eq!(m["library"].as_str(), Some(want));
         assert!(with_library(m.clone(), None)["library"] == m["library"]);
         assert_eq!(save_scene_payload("D:/a.hip")["action"], "save_scene");
+    }
+
+    #[test]
+    fn asset_payload_lists_the_folders() {
+        let dir = tempfile::tempdir().unwrap();
+        let mat = |name: &str| ScannedMaterial {
+            path: dir.path().join(name),
+            name: name.into(),
+            rel_path: String::new(),
+            source: "quixel".into(),
+            preview_path: None,
+            maps: Vec::new(),
+            meta: Default::default(),
+            has_json: false,
+            preview_cache: None,
+            is_complete: true,
+            missing_maps: Vec::new(),
+        };
+        let (a, b) = (mat("nature_rock_wd3efe3"), mat("3d_nature_xgndbge"));
+        std::fs::create_dir_all(&a.path).unwrap();
+        std::fs::write(a.path.join("wd3efe3.json"), br#"{"id": "wd3efe3", "name": "Small Mossy Rock"}"#).unwrap();
+        let p = asset_payload(&[&a], 2, Renderer::Karma);
+        assert_eq!(
+            (p["action"].as_str(), p["name"].as_str()),
+            (Some("import_asset"), Some("Small Mossy Rock wd3efe3"))
+        );
+        assert_eq!(
+            (p["lod"].as_u64(), p["renderer"].as_str(), p["version"].as_u64()),
+            (Some(2), Some("karma"), Some(2))
+        );
+        let p = asset_payload(&[&a, &b], 0, Renderer::Karma);
+        let folders: Vec<&str> = p["folders"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        assert_eq!(p["name"].as_str(), Some("assets"));
+        assert_eq!(folders.len(), 2);
+        assert!(folders[0].ends_with("/nature_rock_wd3efe3") && folders[1].ends_with("/3d_nature_xgndbge"));
+        assert!(!folders[0].contains('\\'));
     }
 
     #[test]

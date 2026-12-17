@@ -9,6 +9,9 @@
 //! * **Send** — the material (full RS network) or texture selected in the
 //!   wired Explorer, into `/mat`, or — in Solaris — into the Material
 //!   Library LOP active in Houdini, for Redshift, Karma, MaterialX or Arnold.
+//!   A Quixel 3D plant becomes a Hassan Plant LOP; 3D assets (one or several
+//!   model folders with meshes of their own: Quixel rocks, props) a Hassan
+//!   Asset LOP, or more assets of the one selected in Houdini.
 //!
 //! Blender is Moseng's Hassan for Blender (TCP 29701): scenes as above; a
 //! material becomes a Principled BSDF material on the selected objects, a
@@ -30,7 +33,7 @@ use backpack_core::pyfs;
 use egui::{Id, RichText, Ui};
 
 use crate::extension::{Extension, Slot};
-use crate::host::{Host, Item};
+use crate::host::{Host, Item, Pane};
 use crate::hou::{After, Dcc};
 use crate::icons::Icon;
 use crate::theme;
@@ -68,6 +71,26 @@ pub struct Houdini {
     shot: Option<String>,
     /// LOD a Quixel plant is built at.
     plant_lod: u32,
+    /// LOD 3D assets are loaded at.
+    asset_lod: u32,
+}
+
+/// The selected 3D assets (folder, name, highest LOD) when every selected
+/// item is one: a model folder with meshes of its own, not a plant.
+fn selected_assets(pane: &Pane) -> Option<Vec<(PathBuf, String, u32)>> {
+    let selected = pane.selection();
+    if selected.is_empty() {
+        return None;
+    }
+    selected
+        .iter()
+        .map(|p| match pane.item(p)? {
+            Item::Material(m) if plant::variations(m).is_empty() => {
+                Some((m.path.clone(), m.name.clone(), *plant::asset_lods(m).last()?))
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// The scene group (and version label) of the open Houdini scene, if it is
@@ -266,6 +289,12 @@ impl Houdini {
         // What would be sent: a material, or a single texture, selected in
         // the Explorer wired into this panel.
         let pane = host.pane_for(me);
+        if dcc == Dcc::Houdini
+            && let Some(assets) = pane.and_then(selected_assets)
+        {
+            self.asset_section(ui, host, me, assets);
+            return;
+        }
         let selected: &[PathBuf] = pane.map(|p| p.selection()).unwrap_or(&[]);
         let item = match selected {
             [one] => pane.and_then(|p| p.item(one)),
@@ -427,7 +456,78 @@ impl Houdini {
         }
         ui.label(
             RichText::new(
-                "Makes /stage/<plant>: every variation as a prototype (LOD changeable on the subnet),                  its materials, and a Point Instancer picking prototypes by the point attribute s@variant.",
+                "Makes /stage/<plant>: a Hassan Plant LOP with every variation as a prototype (its LOD \
+                 changeable there) and its materials, and a Point Instancer picking prototypes by the point \
+                 attribute s@variant.",
+            )
+            .size(11.0)
+            .color(pal.muted),
+        );
+    }
+}
+
+impl Houdini {
+    /// 3D assets: one Hassan Asset LOP in /stage (each asset a variation, with
+    /// its materials) and a Point Instancer, or more assets of the Hassan Asset
+    /// selected in Houdini.
+    fn asset_section(&mut self, ui: &mut Ui, host: &mut Host, me: &str, assets: Vec<(PathBuf, String, u32)>) {
+        let pal = host.palette;
+        let online = host.link(Dcc::Houdini).online();
+        let max = assets.iter().map(|a| a.2).max().unwrap_or(0);
+        let title = match assets.as_slice() {
+            [one] => one.1.clone(),
+            many => format!("{} 3D assets", many.len()),
+        };
+        ui.add(egui::Label::new(RichText::new(&title).font(theme::mono(12.5)).color(pal.text)).truncate());
+        let lods = if max == 0 { "LOD 0".to_string() } else { format!("LOD 0–{max}") };
+        let detail =
+            if assets.len() == 1 { format!("3D asset · {lods}") } else { format!("each a variation · {lods}") };
+        ui.label(RichText::new(detail).size(11.5).color(pal.muted));
+        ui.add_space(6.0);
+        self.asset_lod = self.asset_lod.min(max);
+        if max > 0 {
+            let labels: Vec<String> = (0..=max).map(|l| format!("LOD{l}")).collect();
+            let segs: Vec<Seg> = labels.iter().map(|l| Seg::Text(l)).collect();
+            if let Some(i) = segmented(ui, &pal, "houdini-asset-lod", &segs, Some(self.asset_lod as usize), true) {
+                self.asset_lod = i as u32;
+            }
+            ui.add_space(6.0);
+        }
+        let renderers = Renderer::ALL.map(|r| Seg::Text(r.label()));
+        let current = Renderer::ALL.iter().position(|r| *r == host.hou.renderer);
+        if let Some(i) = segmented(ui, &pal, "houdini-renderer", &renderers, current, true) {
+            host.hou.renderer = Renderer::ALL[i];
+        }
+        ui.add_space(6.0);
+        let r = ui
+            .add_enabled_ui(online && !host.link(Dcc::Houdini).busy(), |ui| {
+                button(ui, &pal, Kind::Primary, Some(Icon::Send), "Build in Solaris")
+            })
+            .inner;
+        let r = if online { r } else { r.on_disabled_hover_text(offline_help(Dcc::Houdini)) };
+        if r.clicked() {
+            // Reads the Quixel JSON for the name: only on the click, never per frame.
+            let payload = host.pane_for(me).map(|pane| {
+                let mats: Vec<_> = assets
+                    .iter()
+                    .filter_map(|(path, _, _)| match pane.item(path) {
+                        Some(Item::Material(m)) => Some(m),
+                        _ => None,
+                    })
+                    .collect();
+                houdini::asset_payload(&mats, self.asset_lod, host.hou.renderer)
+            });
+            if let Some(payload) = payload {
+                let payload = houdini::with_library(payload, host.root.as_deref());
+                let ctx = host.ctx.clone();
+                host.link_mut(Dcc::Houdini).send(title, payload, After::Nothing, &ctx);
+            }
+        }
+        ui.label(
+            RichText::new(
+                "Makes /stage/<asset>: a Hassan Asset LOP with each asset as a prototype and its materials \
+                 (a LOD's own maps swapped in), and a Point Instancer picking them by s@variant. \
+                 With a Hassan Asset selected in Houdini, the assets are added to it.",
             )
             .size(11.0)
             .color(pal.muted),
@@ -522,5 +622,63 @@ mod tests {
         ctx.data_mut(|d| d.insert_persisted(Id::new(("houdini", "drop-target")), true));
         frame(&mut panel, &mut host);
         assert_eq!(panel.dcc, Dcc::Blender, "the switch is remembered");
+    }
+
+    fn model(path: &str, files: &[&str]) -> backpack_core::scanner::ScannedMaterial {
+        let path = PathBuf::from(path);
+        let maps = files
+            .iter()
+            .map(|f| backpack_core::scanner::ScannedAsset {
+                path: path.join(f),
+                filename: pyfs::file_name(&path.join(f)),
+                rel_path: String::new(),
+                asset_type: if f.ends_with(".jpg") { "texture" } else { "model" }.into(),
+                sub_type: String::new(),
+                meta: Default::default(),
+                has_json: false,
+                material_folder: None,
+                preview_cache: None,
+            })
+            .collect();
+        backpack_core::scanner::ScannedMaterial {
+            name: pyfs::file_name(&path),
+            path,
+            rel_path: String::new(),
+            source: "quixel".into(),
+            preview_path: None,
+            maps,
+            meta: Default::default(),
+            has_json: false,
+            preview_cache: None,
+            is_complete: true,
+            missing_maps: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn selected_3d_assets_go_to_hassan_asset() {
+        let rock = model("Q/3d/rock", &["wd3efe3_LOD0.fbx", "wd3efe3_LOD5.fbx", "wd3efe3_4K_Albedo.jpg"]);
+        let prop = model("Q/3d/prop", &["prop.obj"]);
+        let plant = model("Q/3dplant/fern", &["Var1/Var1_LOD0.fbx"]);
+        let paths = |ms: &[&backpack_core::scanner::ScannedMaterial]| ms.iter().map(|m| m.path.clone()).collect();
+        let all = vec![rock.clone(), prop.clone(), plant.clone()];
+        let both = selected_assets(&Pane::showing(all.clone(), paths(&[&rock, &prop]))).unwrap();
+        assert_eq!(both.iter().map(|a| (a.1.as_str(), a.2)).collect::<Vec<_>>(), [("rock", 5), ("prop", 0)]);
+        assert!(selected_assets(&Pane::showing(all.clone(), paths(&[&rock, &plant]))).is_none(), "a plant is not");
+        assert!(selected_assets(&Pane::showing(all.clone(), vec![rock.maps[2].path.clone()])).is_none(), "nor a map");
+        assert!(selected_assets(&Pane::showing(all.clone(), Vec::new())).is_none());
+
+        // The Drop panel shows the asset section (its LOD is kept within the assets').
+        let ctx = egui::Context::default();
+        let settings = AppSettings::default();
+        crate::theme::install_fonts(&ctx, &settings.font_family, settings.font_size);
+        let mut host = Host::new(&ctx, settings, ThemeMode::Default);
+        host.register_panel("explorer");
+        host.register_panel("houdini");
+        host.panes.insert("explorer".into(), Pane::showing(all, paths(&[&rock, &prop])));
+        let mut panel = Houdini { asset_lod: 9, ..Default::default() };
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| panel.ui(ui, &mut host, "houdini"));
+        out.textures_delta.clear();
+        assert_eq!(panel.asset_lod, 5);
     }
 }

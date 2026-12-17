@@ -413,6 +413,16 @@ m), a Material Library with the Atlas material for the chosen renderer
 whose prototypes are picked by the point attribute `s@variant` (`"Var3"`),
 with example points in its internal SOP.
 
+**3D assets** (`plant::asset_lods`): when everything selected is a model
+folder with meshes of its own (a Quixel `3d` download: `<id>_LOD<k>.fbx`
+with its maps; not a plant), the Houdini side of the Drop panel shows their
+LODs and *Build in Solaris* sends the folders (`import_asset`). Moseng's
+Hassan makes one **Hassan Asset** LOP — every folder a prototype with its
+material, a LOD's own maps swapped in — and the same Point Instancer; with a
+Hassan Asset selected in Houdini it adds the folders it lacks to that one.
+Hassan reads the folders itself; Backpack only lists the LODs (no disk
+access) and reads the Quixel JSON for the name when sending.
+
 **Deadline on Telegram** (`deadline_bot.rs`, `backpack-core/src/deadline.rs`)
 — while Backpack is open, a background thread runs the Deadline Telegram bot
 of Moseng's Hassan (`tools/deadline_telegram.py`, same words, same settings

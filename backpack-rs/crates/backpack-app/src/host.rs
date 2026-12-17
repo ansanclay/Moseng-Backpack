@@ -137,6 +137,16 @@ impl Pane {
         &self.selection
     }
 
+    /// A pane showing `materials` with `selection` selected (tests).
+    #[cfg(test)]
+    pub fn showing(materials: Vec<ScannedMaterial>, selection: Vec<PathBuf>) -> Pane {
+        let mut pane = Pane { materials, ..Default::default() };
+        pane.rebuild_lookup();
+        pane.selected = selection.iter().cloned().collect();
+        pane.selection = selection;
+        pane
+    }
+
     pub fn is_selected(&self, path: &Path) -> bool {
         self.selected.contains(path)
     }
