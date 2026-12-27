@@ -13,7 +13,7 @@
 # NTFS / exFAT drive (no Unix permissions) build elsewhere: BUILDDIR=/tmp/mb makepkg -f
 
 pkgname=moseng-backpack
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
 pkgdesc="Moseng's Backpack — asset library and project browser"
 arch=('x86_64')
